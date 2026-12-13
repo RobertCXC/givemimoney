@@ -1,0 +1,15 @@
+# 敏感凭证（切勿提交）
+.env
+.env.*
+!.env.example
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# 每次运行生成的筛选导出结果
+livermore_candidates.csv
