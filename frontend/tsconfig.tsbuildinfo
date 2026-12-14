@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/api/client.ts","./src/components/FunnelAndCharts.tsx","./src/components/HistorySidebar.tsx","./src/components/KlineModal.tsx","./src/components/LongbridgeSyncModal.tsx","./src/components/ParameterPanel.tsx","./src/components/ResultsTable.tsx","./src/components/TaskProgressBar.tsx","./src/types/screener.ts"],"version":"5.9.3"}

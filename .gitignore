@@ -1,15 +1,18 @@
-# 敏感凭证（切勿提交）
-.env
-.env.*
-!.env.example
-
-# Python 缓存与虚拟环境
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
 .venv/
 venv/
-env/
+.pytest_cache/
 
-# 每次运行生成的筛选导出结果
-livermore_candidates.csv
+# Local secrets & runtime data
+.env
+data/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# OS
+.DS_Store

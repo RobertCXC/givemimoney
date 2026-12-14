@@ -19,8 +19,13 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+
+class ScreeningCancelled(Exception):
+    """Raised when a screening task is cancelled via cancel_event."""
 
 try:
     import pandas as pd
@@ -367,8 +372,16 @@ def _count_sustained_ma_alignment(close_s: pd.Series) -> tuple[int, float | None
 def verify_sma200_and_vcp_with_yfinance(
     candidates: list[dict[str, Any]],
     align_days: int = DEFAULT_ALIGN_DAYS,
+    log_callback: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[dict[str, Any]], int, int, int]:
     """使用 yfinance 校验中长线斜率与连续多日 MA5/10/20/30 齐头向上，并补充 VCP 波动收敛/量能指标。"""
+    def _log(msg: str) -> None:
+        if log_callback is not None:
+            log_callback(msg)
+        else:
+            print(msg)
+
     if yf is None:
         raise RuntimeError(
             "未检测到 yfinance 库，无法校验均线斜率。\n"
@@ -377,9 +390,12 @@ def verify_sma200_and_vcp_with_yfinance(
     if not candidates:
         return [], 0, 0, 0
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScreeningCancelled("任务已取消")
+
     yf_map = {c["symbol"].replace(".", "-"): c for c in candidates}
     yf_tickers = list(yf_map.keys())
-    print(
+    _log(
         f"[yfinance 校验] 正在拉取 {len(yf_tickers)} 只初筛标的近 18 个月日线，校验中长线斜率与近 {align_days} 日 MA5/10/20/30 齐头向上..."
     )
 
@@ -393,6 +409,9 @@ def verify_sma200_and_vcp_with_yfinance(
         )
     except Exception as exc:
         raise RuntimeError(f"yfinance 拉取历史日线失败：{exc}") from exc
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScreeningCancelled("任务已取消")
 
     if hist is None or hist.empty:
         raise RuntimeError("yfinance 未返回有效历史行情数据，请检查网络后重试。")
@@ -501,6 +520,8 @@ def filter_stage2_candidates(
     top_n: int | None,
     use_yfinance: bool = True,
     align_days: int = DEFAULT_ALIGN_DAYS,
+    log_callback: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     """执行《股票魔法师》第二阶段趋势模板筛选、RS 排序与连续均线齐头向上验证。"""
     stats = {
@@ -621,6 +642,8 @@ def filter_stage2_candidates(
         verified, drop_slope, drop_chop, drop_missing = verify_sma200_and_vcp_with_yfinance(
             pre_filtered[:pool_limit],
             align_days=align_days,
+            log_callback=log_callback,
+            cancel_event=cancel_event,
         )
         stats["drop_sma_slope"] = drop_slope
         stats["drop_ma_chop"] = drop_chop
@@ -788,10 +811,14 @@ def sync_to_longbridge(
     dry_run: bool = True,
     oauth_client_id: str | None = None,
     oauth_port: int | None = None,
-) -> None:
+) -> dict[str, Any]:
     """将筛选标的同步至长桥自选分组（同步前清空该分组原有标的，默认 dry-run 安全模式）。"""
     sync_df = df.head(top_n).copy() if top_n is not None and top_n > 0 else df.copy()
-    target_symbols = list(dict.fromkeys(sync_df["longbridge_symbol"].tolist()))
+    target_symbols = (
+        list(dict.fromkeys(sync_df["longbridge_symbol"].tolist()))
+        if not sync_df.empty and "longbridge_symbol" in sync_df.columns
+        else []
+    )
 
     if target_symbols:
         scope_label = (
@@ -818,11 +845,24 @@ def sync_to_longbridge(
         print(f"\n[待同步清单] 目标自选分组：{group_name!r} | 当前无符合条件的候选标的。")
 
     if dry_run:
+        msg = (
+            f"Dry-Run 预览完成：拟同步 {len(target_symbols)} 只标的至分组「{group_name}」（未修改长桥账户）。"
+            if target_symbols
+            else f"Dry-Run 预览完成：当前无符合条件标的，若真实同步将清空分组「{group_name}」。"
+        )
         print(
             "\n[DRY-RUN 安全模式] 当前处于预览模式，未对长桥账户自选分组做任何修改。\n"
             "如需实际清空原分组并写入本次筛选结果，请追加参数：--sync"
         )
-        return
+        return {
+            "group_name": group_name,
+            "dry_run": True,
+            "action": "preview",
+            "count": len(target_symbols),
+            "previous_count": None,
+            "symbols": target_symbols,
+            "message": msg,
+        }
 
     print(f"\n[长桥同步] 正在连接长桥 OpenAPI 并检查自选分组 {group_name!r}...")
     config = init_longbridge_config(
@@ -837,19 +877,35 @@ def sync_to_longbridge(
 
         if target_group is None:
             if not target_symbols:
-                print(
-                    f"[长桥同步完成] 分组 {group_name!r} 不存在且本次无候选标的，未创建空分组。"
-                )
-                return
+                msg = f"分组「{group_name}」不存在且本次无候选标的，未创建空分组。"
+                print(f"[长桥同步完成] {msg}")
+                return {
+                    "group_name": group_name,
+                    "dry_run": False,
+                    "action": "noop",
+                    "count": 0,
+                    "previous_count": 0,
+                    "symbols": [],
+                    "message": msg,
+                }
             group_id = ctx.create_watchlist_group(
                 name=group_name,
                 securities=target_symbols,
             )
+            msg = f"已新建分组「{group_name}」(group_id={group_id}) 并写入 {len(target_symbols)} 只标的。"
             print(
                 f"[长桥同步成功] 未找到分组 {group_name!r}，已自动创建（group_id={group_id}）。"
             )
             print(f"[本次写入标的 ({len(target_symbols)} 只)]：{', '.join(target_symbols)}")
-            return
+            return {
+                "group_name": group_name,
+                "dry_run": False,
+                "action": "created",
+                "count": len(target_symbols),
+                "previous_count": 0,
+                "symbols": target_symbols,
+                "message": msg,
+            }
 
         existing_symbols = [sec.symbol for sec in target_group.securities]
 
@@ -860,23 +916,52 @@ def sync_to_longbridge(
                     securities=existing_symbols,
                     mode=SecuritiesUpdateMode.Remove,
                 )
-                print(
-                    f"[长桥同步完成] 本次无符合条件的标的，已清空分组 {group_name!r} 原有的 {len(existing_symbols)} 只标的。"
-                )
-            else:
-                print(f"[长桥同步完成] 分组 {group_name!r} 本身为空，本次无新增标的。")
-            return
+                msg = f"本次无符合条件标的，已清空分组「{group_name}」原有 {len(existing_symbols)} 只标的。"
+                print(f"[长桥同步完成] {msg}")
+                return {
+                    "group_name": group_name,
+                    "dry_run": False,
+                    "action": "cleared",
+                    "count": 0,
+                    "previous_count": len(existing_symbols),
+                    "symbols": [],
+                    "message": msg,
+                }
+            msg = f"分组「{group_name}」本身为空，本次无新增标的。"
+            print(f"[长桥同步完成] {msg}")
+            return {
+                "group_name": group_name,
+                "dry_run": False,
+                "action": "noop",
+                "count": 0,
+                "previous_count": 0,
+                "symbols": [],
+                "message": msg,
+            }
 
         ctx.update_watchlist_group(
             id=target_group.id,
             securities=target_symbols,
             mode=SecuritiesUpdateMode.Replace,
         )
+        msg = (
+            f"已清空分组「{group_name}」原有 {len(existing_symbols)} 只标的，"
+            f"并写入本次 {len(target_symbols)} 只标的。"
+        )
         print(
             f"[长桥同步成功] 已清空分组 {group_name!r}（group_id={target_group.id}）原有 {len(existing_symbols)} 只标的，"
             f"并写入本次全部 {len(target_symbols)} 只标的。"
         )
         print(f"[本次写入标的 ({len(target_symbols)} 只)]：{', '.join(target_symbols)}")
+        return {
+            "group_name": group_name,
+            "dry_run": False,
+            "action": "replaced",
+            "count": len(target_symbols),
+            "previous_count": len(existing_symbols),
+            "symbols": target_symbols,
+            "message": msg,
+        }
 
     except OpenApiException as exc:
         raise RuntimeError(explain_longbridge_exception(exc)) from exc

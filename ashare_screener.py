@@ -26,7 +26,11 @@ import socket
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
+
+
+class ScreeningCancelled(Exception):
+    """Raised when a screening task is cancelled via cancel_event."""
 
 try:
     import pandas as pd
@@ -415,8 +419,19 @@ def fetch_sina_snapshot(
 def fetch_market_snapshot(
     strategy: str,
     min_avg_amount_yi: float,
+    log_callback: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """获取 A 股全市场初筛快照：腾讯主力 → 东方财富备用 → 新浪财经兜底。"""
+    def _log(msg: str) -> None:
+        if log_callback is not None:
+            log_callback(msg)
+        else:
+            print(msg)
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScreeningCancelled("任务已取消")
+
     min_day_amount_yuan = max(2e7, min_avg_amount_yi * 1e8 * 0.30)
 
     try:
@@ -424,14 +439,20 @@ def fetch_market_snapshot(
         if rows:
             return rows, "腾讯财经"
     except Exception as exc:
-        print(f"[提示] 腾讯快照接口异常（{exc}），自动切换至东方财富备用接口...")
+        _log(f"[提示] 腾讯快照接口异常（{exc}），自动切换至东方财富备用接口...")
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScreeningCancelled("任务已取消")
 
     try:
         rows = fetch_eastmoney_snapshot(strategy=strategy)
         if rows:
             return rows, "东方财富(备用)"
     except Exception as exc:
-        print(f"[提示] 东方财富快照接口异常（{exc}），自动切换至新浪财经备用接口...")
+        _log(f"[提示] 东方财富快照接口异常（{exc}），自动切换至新浪财经备用接口...")
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScreeningCancelled("任务已取消")
 
     try:
         rows = fetch_sina_snapshot(min_day_amount_yuan=min_day_amount_yuan)
@@ -679,11 +700,18 @@ def fetch_kline_eastmoney(
 def fetch_kline_with_fallback(
     item: dict[str, Any],
     days: int = DEFAULT_KLINE_DAYS,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any], pd.DataFrame | None, str]:
     """拉取单股前复权日线：腾讯主力，失败自动回退东财。"""
+    if cancel_event is not None and cancel_event.is_set():
+        return item, None, "cancelled"
+
     df = fetch_kline_tencent(item["tx_symbol"], days=days)
     if df is not None and not df.empty:
         return item, df, "tx"
+
+    if cancel_event is not None and cancel_event.is_set():
+        return item, None, "cancelled"
 
     df = fetch_kline_eastmoney(item["em_secid"], days=days)
     if df is not None and not df.empty:
@@ -1009,8 +1037,17 @@ def run_kline_screening(
     align_days: int,
     min_avg_amount_yi: float,
     workers: int,
+    progress_callback: Callable[[int, int, dict[str, int]], None] | None = None,
+    log_callback: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     """并发拉取历史前复权日线并执行精确策略校验。"""
+    def _log(msg: str) -> None:
+        if log_callback is not None:
+            log_callback(msg)
+        else:
+            print(msg)
+
     stats = {
         "total": len(candidates),
         "kline_tx": 0,
@@ -1030,7 +1067,7 @@ def run_kline_screening(
     if not candidates:
         return pd.DataFrame(), stats
 
-    print(
+    _log(
         f"[历史日线精筛] 正在并发拉取 {len(candidates)} 只初筛标的近 {DEFAULT_KLINE_DAYS} 交易日前复权日线"
         f"（腾讯主力 + 东财备用，线程数={workers}）..."
     )
@@ -1040,18 +1077,27 @@ def run_kline_screening(
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [
-            executor.submit(fetch_kline_with_fallback, item, DEFAULT_KLINE_DAYS)
+            executor.submit(fetch_kline_with_fallback, item, DEFAULT_KLINE_DAYS, cancel_event)
             for item in candidates
         ]
         for fut in as_completed(futures):
+            if cancel_event is not None and cancel_event.is_set():
+                for pending in futures:
+                    pending.cancel()
+                raise ScreeningCancelled("任务已取消")
+
             done_count += 1
             item, kdf, source = fut.result()
+            if source == "cancelled":
+                raise ScreeningCancelled("任务已取消")
             if source == "tx":
                 stats["kline_tx"] += 1
             elif source == "em":
                 stats["kline_em"] += 1
             else:
                 stats["kline_fail"] += 1
+                if progress_callback is not None and (done_count % 5 == 0 or done_count == len(candidates)):
+                    progress_callback(done_count, len(candidates), dict(stats))
                 continue
 
             assert kdf is not None
@@ -1075,8 +1121,11 @@ def run_kline_screening(
             elif reason in stats:
                 stats[reason] += 1
 
+            if progress_callback is not None and (done_count % 5 == 0 or done_count == len(candidates)):
+                progress_callback(done_count, len(candidates), dict(stats))
+
             if done_count % 150 == 0 or done_count == len(candidates):
-                print(
+                _log(
                     f"  进度：{done_count}/{len(candidates)} "
                     f"（耗时 {time.time() - t0:.1f}s，成功 {stats['kline_tx'] + stats['kline_em']}，命中 {stats['kept']}）"
                 )
