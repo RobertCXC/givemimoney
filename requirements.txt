@@ -8,4 +8,4 @@ yfinance>=0.2.50
 pytest>=8.3.0
 httpx>=0.27.0
 # Optional: uncomment if using Longbridge watchlist sync
-# longbridge>=2.1.0
+longbridge>=2.1.0

@@ -13,6 +13,22 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "screener.db"
+UNSET = object()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def build_eastmoney_url(symbol: str, market: str) -> str | None:
+    """Build Eastmoney web quote URL for CN stocks (e.g., 600519.SH -> sh600519.html)."""
+    if market != "CN" or "." not in symbol:
+        return None
+    code, suffix = symbol.split(".", 1)
+    prefix = suffix.strip().lower()
+    if prefix not in ("sh", "sz"):
+        return None
+    return f"https://quote.eastmoney.com/{prefix}{code.strip()}.html"
 
 
 class Database:
@@ -64,6 +80,41 @@ class Database:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_run_results_run_id ON run_results(run_id, rank);
+
+                CREATE TABLE IF NOT EXISTS stocks (
+                    symbol TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    market TEXT NOT NULL CHECK (market IN ('CN', 'US')),
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS themes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    market TEXT NOT NULL CHECK (market IN ('CN', 'US')),
+                    description TEXT NOT NULL DEFAULT '',
+                    is_archived INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(name, market)
+                );
+
+                CREATE TABLE IF NOT EXISTS stock_themes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    theme_id INTEGER NOT NULL,
+                    relevance TEXT,
+                    character TEXT,
+                    recognition TEXT,
+                    core_logic TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (symbol) REFERENCES stocks(symbol) ON DELETE CASCADE,
+                    FOREIGN KEY (theme_id) REFERENCES themes(id) ON DELETE CASCADE,
+                    UNIQUE(symbol, theme_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_stock_themes_theme_id ON stock_themes(theme_id);
+                CREATE INDEX IF NOT EXISTS idx_stock_themes_symbol ON stock_themes(symbol);
                 """
             )
 
@@ -295,3 +346,466 @@ class Database:
             "error_message": row["error_message"],
             "created_at": row["created_at"],
         }
+
+    # --- Theme & Stock Pool Management ---
+
+    @staticmethod
+    def _row_to_theme(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "name": row["name"],
+            "market": row["market"],
+            "description": row["description"] or "",
+            "is_archived": bool(row["is_archived"]),
+            "stock_count": int(row["stock_count"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _row_to_theme_stock(
+        row: sqlite3.Row,
+        other_themes: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        symbol = str(row["symbol"])
+        market = str(row["market"])
+        return {
+            "id": int(row["id"]),
+            "theme_id": int(row["theme_id"]),
+            "symbol": symbol,
+            "name": row["name"],
+            "market": market,
+            "relevance": row["relevance"],
+            "character": row["character"],
+            "recognition": row["recognition"],
+            "core_logic": row["core_logic"] or "",
+            "updated_at": row["updated_at"],
+            "eastmoney_url": build_eastmoney_url(symbol, market),
+            "other_themes": other_themes or [],
+        }
+
+    @staticmethod
+    def _get_other_themes_map(
+        conn: sqlite3.Connection,
+        symbols: list[str],
+        exclude_theme_id: int,
+    ) -> dict[str, list[dict[str, Any]]]:
+        if not symbols:
+            return {}
+        placeholders = ",".join("?" for _ in symbols)
+        rows = conn.execute(
+            f"""
+            SELECT st.symbol, t.id AS theme_id, t.name AS theme_name
+            FROM stock_themes st
+            JOIN themes t ON t.id = st.theme_id
+            WHERE st.symbol IN ({placeholders})
+              AND st.theme_id != ?
+              AND t.is_archived = 0
+            ORDER BY t.name ASC
+            """,
+            [*symbols, exclude_theme_id],
+        ).fetchall()
+        mapping: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            mapping.setdefault(str(r["symbol"]), []).append(
+                {"id": int(r["theme_id"]), "name": str(r["theme_name"])}
+            )
+        return mapping
+
+    def _fetch_theme_stock_row(
+        self,
+        conn: sqlite3.Connection,
+        link_id: int,
+    ) -> dict[str, Any] | None:
+        row = conn.execute(
+            """
+            SELECT st.*, s.name, s.market
+            FROM stock_themes st
+            JOIN stocks s ON s.symbol = st.symbol
+            WHERE st.id = ?
+            """,
+            (link_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        other_map = self._get_other_themes_map(
+            conn, [str(row["symbol"])], int(row["theme_id"])
+        )
+        return self._row_to_theme_stock(row, other_map.get(str(row["symbol"]), []))
+
+    def list_themes(
+        self,
+        market: str | None = None,
+        include_archived: bool = False,
+    ) -> list[dict[str, Any]]:
+        conditions: list[str] = []
+        params: list[Any] = []
+        if market:
+            conditions.append("t.market = ?")
+            params.append(market)
+        if not include_archived:
+            conditions.append("t.is_archived = 0")
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        query = f"""
+            SELECT t.*, COUNT(st.id) AS stock_count
+            FROM themes t
+            LEFT JOIN stock_themes st ON st.theme_id = t.id
+            {where_clause}
+            GROUP BY t.id
+            ORDER BY t.is_archived ASC, t.updated_at DESC, t.id DESC
+        """
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [self._row_to_theme(r) for r in rows]
+
+    def get_theme(self, theme_id: int) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT t.*, COUNT(st.id) AS stock_count
+                FROM themes t
+                LEFT JOIN stock_themes st ON st.theme_id = t.id
+                WHERE t.id = ?
+                GROUP BY t.id
+                """,
+                (theme_id,),
+            ).fetchone()
+            return self._row_to_theme(row) if row is not None else None
+
+    def create_theme(self, name: str, market: str, description: str = "") -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("主题名称不能为空")
+        clean_desc = description.strip()
+        now = _now_iso()
+        with self._lock, self._connect() as conn:
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO themes (name, market, description, is_archived, created_at, updated_at)
+                    VALUES (?, ?, ?, 0, ?, ?)
+                    """,
+                    (clean_name, market, clean_desc, now, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(f"{market} 市场下已存在同名主题「{clean_name}」") from exc
+            theme_id = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute(
+                """
+                SELECT t.*, COUNT(st.id) AS stock_count
+                FROM themes t
+                LEFT JOIN stock_themes st ON st.theme_id = t.id
+                WHERE t.id = ?
+                GROUP BY t.id
+                """,
+                (theme_id,),
+            ).fetchone()
+            assert row is not None
+            return self._row_to_theme(row)
+
+    def update_theme(
+        self,
+        theme_id: int,
+        name: str | None = None,
+        description: str | None = None,
+        is_archived: bool | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM themes WHERE id = ?", (theme_id,)).fetchone()
+            if existing is None:
+                return None
+
+            sets: list[str] = []
+            params: list[Any] = []
+            if name is not None:
+                clean_name = name.strip()
+                if not clean_name:
+                    raise ValueError("主题名称不能为空")
+                sets.append("name = ?")
+                params.append(clean_name)
+            if description is not None:
+                sets.append("description = ?")
+                params.append(description.strip())
+            if is_archived is not None:
+                sets.append("is_archived = ?")
+                params.append(1 if is_archived else 0)
+
+            if sets:
+                sets.append("updated_at = ?")
+                params.append(_now_iso())
+                params.append(theme_id)
+                try:
+                    conn.execute(
+                        f"UPDATE themes SET {', '.join(sets)} WHERE id = ?",
+                        params,
+                    )
+                    conn.commit()
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError(f"{existing['market']} 市场下已存在同名主题") from exc
+
+            row = conn.execute(
+                """
+                SELECT t.*, COUNT(st.id) AS stock_count
+                FROM themes t
+                LEFT JOIN stock_themes st ON st.theme_id = t.id
+                WHERE t.id = ?
+                GROUP BY t.id
+                """,
+                (theme_id,),
+            ).fetchone()
+            return self._row_to_theme(row) if row is not None else None
+
+    def delete_theme(self, theme_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM themes WHERE id = ?", (theme_id,))
+            if cur.rowcount == 0:
+                return False
+            conn.execute(
+                "DELETE FROM stocks WHERE symbol NOT IN (SELECT DISTINCT symbol FROM stock_themes)"
+            )
+            conn.commit()
+            return True
+
+    def list_theme_stocks(
+        self,
+        theme_id: int,
+        search: str | None = None,
+        relevance: str | None = None,
+        character: str | None = None,
+        recognition: str | None = None,
+    ) -> list[dict[str, Any]]:
+        conditions = ["st.theme_id = ?"]
+        params: list[Any] = [theme_id]
+        if relevance:
+            conditions.append("st.relevance = ?")
+            params.append(relevance)
+        if character:
+            conditions.append("st.character = ?")
+            params.append(character)
+        if recognition:
+            conditions.append("st.recognition = ?")
+            params.append(recognition)
+        if search and search.strip():
+            kw = f"%{search.strip().lower()}%"
+            conditions.append(
+                "(LOWER(st.symbol) LIKE ? OR LOWER(s.name) LIKE ? OR LOWER(st.core_logic) LIKE ?)"
+            )
+            params.extend([kw, kw, kw])
+
+        query = f"""
+            SELECT st.*, s.name, s.market
+            FROM stock_themes st
+            JOIN stocks s ON s.symbol = st.symbol
+            WHERE {' AND '.join(conditions)}
+            ORDER BY st.updated_at DESC, st.id DESC
+        """
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            symbols = [str(r["symbol"]) for r in rows]
+            other_map = self._get_other_themes_map(conn, symbols, theme_id)
+            return [
+                self._row_to_theme_stock(r, other_map.get(str(r["symbol"]), []))
+                for r in rows
+            ]
+
+    def add_stock_to_theme(
+        self,
+        theme_id: int,
+        symbol: str,
+        name: str,
+        market: str,
+        relevance: str | None = None,
+        character: str | None = None,
+        recognition: str | None = None,
+        core_logic: str = "",
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        clean_logic = core_logic.strip()
+        with self._lock, self._connect() as conn:
+            theme_row = conn.execute(
+                "SELECT id, market FROM themes WHERE id = ?",
+                (theme_id,),
+            ).fetchone()
+            if theme_row is None:
+                raise LookupError("主题不存在")
+            if theme_row["market"] != market:
+                raise ValueError(
+                    f"主题归属市场（{theme_row['market']}）与标的市场（{market}）不一致"
+                )
+
+            conn.execute(
+                """
+                INSERT INTO stocks (symbol, name, market, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(symbol) DO UPDATE SET name = excluded.name
+                """,
+                (symbol, name, market, now),
+            )
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO stock_themes (
+                        symbol, theme_id, relevance, character, recognition, core_logic, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (symbol, theme_id, relevance, character, recognition, clean_logic, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise FileExistsError(f"标的 {symbol} 已存在于该主题中") from exc
+
+            conn.execute("UPDATE themes SET updated_at = ? WHERE id = ?", (now, theme_id))
+            conn.commit()
+            created = self._fetch_theme_stock_row(conn, int(cur.lastrowid))
+            assert created is not None
+            return created
+
+    def batch_add_stocks_to_theme(
+        self,
+        theme_id: int,
+        items: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        with self._lock, self._connect() as conn:
+            theme_row = conn.execute(
+                "SELECT id, market FROM themes WHERE id = ?",
+                (theme_id,),
+            ).fetchone()
+            if theme_row is None:
+                raise LookupError("主题不存在")
+            theme_market = str(theme_row["market"])
+
+            existing_rows = conn.execute(
+                "SELECT symbol FROM stock_themes WHERE theme_id = ?",
+                (theme_id,),
+            ).fetchall()
+            existing_symbols = {str(r["symbol"]) for r in existing_rows}
+
+            added_ids: list[int] = []
+            skipped_symbols: list[str] = []
+
+            for item in items:
+                symbol = str(item["symbol"])
+                market = str(item["market"])
+                if market != theme_market:
+                    raise ValueError(
+                        f"标的 {symbol}（{market}）与目标主题市场（{theme_market}）不一致"
+                    )
+                if symbol in existing_symbols:
+                    skipped_symbols.append(symbol)
+                    continue
+                existing_symbols.add(symbol)
+
+                conn.execute(
+                    """
+                    INSERT INTO stocks (symbol, name, market, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(symbol) DO UPDATE SET name = excluded.name
+                    """,
+                    (symbol, str(item["name"]), market, now),
+                )
+                cur = conn.execute(
+                    """
+                    INSERT INTO stock_themes (
+                        symbol, theme_id, relevance, character, recognition, core_logic, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        symbol,
+                        theme_id,
+                        item.get("relevance"),
+                        item.get("character"),
+                        item.get("recognition"),
+                        str(item.get("core_logic") or "").strip(),
+                        now,
+                    ),
+                )
+                added_ids.append(int(cur.lastrowid))
+
+            if added_ids:
+                conn.execute("UPDATE themes SET updated_at = ? WHERE id = ?", (now, theme_id))
+            conn.commit()
+
+            added_items = [
+                row
+                for link_id in added_ids
+                if (row := self._fetch_theme_stock_row(conn, link_id)) is not None
+            ]
+            return {
+                "added_count": len(added_items),
+                "skipped_count": len(skipped_symbols),
+                "added_items": added_items,
+                "skipped_symbols": skipped_symbols,
+            }
+
+    def update_stock_theme(
+        self,
+        theme_id: int,
+        link_id: int,
+        relevance: Any = UNSET,
+        character: Any = UNSET,
+        recognition: Any = UNSET,
+        core_logic: Any = UNSET,
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM stock_themes WHERE id = ? AND theme_id = ?",
+                (link_id, theme_id),
+            ).fetchone()
+            if existing is None:
+                return None
+
+            sets: list[str] = []
+            params: list[Any] = []
+            if relevance is not UNSET:
+                sets.append("relevance = ?")
+                params.append(relevance)
+            if character is not UNSET:
+                sets.append("character = ?")
+                params.append(character)
+            if recognition is not UNSET:
+                sets.append("recognition = ?")
+                params.append(recognition)
+            if core_logic is not UNSET:
+                sets.append("core_logic = ?")
+                params.append(str(core_logic or "").strip())
+
+            if sets:
+                now = _now_iso()
+                sets.append("updated_at = ?")
+                params.append(now)
+                params.extend([link_id, theme_id])
+                conn.execute(
+                    f"UPDATE stock_themes SET {', '.join(sets)} WHERE id = ? AND theme_id = ?",
+                    params,
+                )
+                conn.execute("UPDATE themes SET updated_at = ? WHERE id = ?", (now, theme_id))
+                conn.commit()
+
+            return self._fetch_theme_stock_row(conn, link_id)
+
+    def delete_stock_theme(self, theme_id: int, link_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT symbol FROM stock_themes WHERE id = ? AND theme_id = ?",
+                (link_id, theme_id),
+            ).fetchone()
+            if existing is None:
+                return False
+            symbol = str(existing["symbol"])
+            conn.execute(
+                "DELETE FROM stock_themes WHERE id = ? AND theme_id = ?",
+                (link_id, theme_id),
+            )
+            conn.execute(
+                """
+                DELETE FROM stocks
+                WHERE symbol = ?
+                  AND NOT EXISTS (SELECT 1 FROM stock_themes WHERE symbol = ?)
+                """,
+                (symbol, symbol),
+            )
+            conn.execute("UPDATE themes SET updated_at = ? WHERE id = ?", (_now_iso(), theme_id))
+            conn.commit()
+            return True

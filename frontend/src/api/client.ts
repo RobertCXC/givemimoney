@@ -1,12 +1,22 @@
 import type {
   AShareRunParams,
+  CharacterType,
   KlineResponse,
   LongbridgeStatus,
   LongbridgeSyncResponse,
   MarketType,
+  RecognitionType,
+  RelevanceType,
   RunDetail,
   RunSummary,
+  StockLookupResponse,
   TaskStatus,
+  Theme,
+  ThemeMarketType,
+  ThemePushLongbridgeResponse,
+  ThemeStockBatchCreateResponse,
+  ThemeStockBatchItem,
+  ThemeStockItem,
   USRunParams,
 } from '../types/screener';
 
@@ -107,4 +117,101 @@ export const api = {
     };
     return () => es.close();
   },
+
+  lookupStock: (symbol: string, market: ThemeMarketType) => {
+    const qs = new URLSearchParams({ symbol, market });
+    return apiFetch<StockLookupResponse>(`/api/stocks/lookup?${qs.toString()}`);
+  },
+
+  listThemes: (market?: ThemeMarketType, includeArchived = false) => {
+    const qs = new URLSearchParams();
+    if (market) qs.set('market', market);
+    if (includeArchived) qs.set('include_archived', 'true');
+    const query = qs.toString();
+    return apiFetch<Theme[]>(`/api/themes${query ? `?${query}` : ''}`);
+  },
+
+  createTheme: (payload: { name: string; market: ThemeMarketType; description?: string }) =>
+    apiFetch<Theme>('/api/themes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateTheme: (
+    themeId: number,
+    payload: { name?: string; description?: string; is_archived?: boolean },
+  ) =>
+    apiFetch<Theme>(`/api/themes/${themeId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTheme: (themeId: number) =>
+    apiFetch<{ deleted: boolean }>(`/api/themes/${themeId}`, { method: 'DELETE' }),
+
+  listThemeStocks: (
+    themeId: number,
+    filters?: {
+      search?: string;
+      relevance?: RelevanceType | '';
+      character?: CharacterType | '';
+      recognition?: RecognitionType | '';
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+    if (filters?.relevance) qs.set('relevance', filters.relevance);
+    if (filters?.character) qs.set('character', filters.character);
+    if (filters?.recognition) qs.set('recognition', filters.recognition);
+    const query = qs.toString();
+    return apiFetch<ThemeStockItem[]>(
+      `/api/themes/${themeId}/stocks${query ? `?${query}` : ''}`,
+    );
+  },
+
+  addThemeStock: (
+    themeId: number,
+    payload: {
+      symbol: string;
+      relevance?: RelevanceType | null;
+      character?: CharacterType | null;
+      recognition?: RecognitionType | null;
+      core_logic?: string;
+    },
+  ) =>
+    apiFetch<ThemeStockItem>(`/api/themes/${themeId}/stocks`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  batchAddThemeStocks: (themeId: number, items: ThemeStockBatchItem[]) =>
+    apiFetch<ThemeStockBatchCreateResponse>(`/api/themes/${themeId}/stocks/batch`, {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+
+  updateThemeStock: (
+    themeId: number,
+    linkId: number,
+    payload: {
+      relevance?: RelevanceType | null;
+      character?: CharacterType | null;
+      recognition?: RecognitionType | null;
+      core_logic?: string;
+    },
+  ) =>
+    apiFetch<ThemeStockItem>(`/api/themes/${themeId}/stocks/${linkId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteThemeStock: (themeId: number, linkId: number) =>
+    apiFetch<{ deleted: boolean }>(`/api/themes/${themeId}/stocks/${linkId}`, {
+      method: 'DELETE',
+    }),
+
+  pushThemeToLongbridge: (themeId: number) =>
+    apiFetch<ThemePushLongbridgeResponse>(`/api/themes/${themeId}/push-longbridge`, {
+      method: 'POST',
+    }),
 };

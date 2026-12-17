@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, History, Trash2, TrendingUp } from 'lucide-react';
+import { Clock, History, Trash2 } from 'lucide-react';
 import type { RunSummary } from '../types/screener';
 
 interface HistorySidebarProps {
@@ -31,19 +31,9 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
 }) => {
   return (
     <aside className="w-72 shrink-0 border-r border-slate-800/80 bg-slate-900/60 flex flex-col h-full">
-      <div className="px-4 py-4 border-b border-slate-800/80 flex items-center gap-2.5">
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-          <TrendingUp className="w-4 h-4 text-white" />
-        </div>
-        <div>
-          <h1 className="text-sm font-bold tracking-wide text-slate-100">GiveMiMoney</h1>
-          <p className="text-[11px] text-slate-400">趋势模板 · 量化选股看板</p>
-        </div>
-      </div>
-
-      <div className="px-4 py-2.5 flex items-center justify-between border-b border-slate-800/60">
-        <span className="text-xs font-medium text-slate-400 flex items-center gap-1.5">
-          <History className="w-3.5 h-3.5" />
+      <div className="px-4 py-3 flex items-center justify-between border-b border-slate-800/80">
+        <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+          <History className="w-3.5 h-3.5 text-indigo-400" />
           历史运行记录 ({runs.length})
         </span>
       </div>

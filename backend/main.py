@@ -16,22 +16,38 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 import livermore_sync
-from backend.db import Database, DEFAULT_DB_PATH, PROJECT_ROOT
+from backend.db import Database, DEFAULT_DB_PATH, PROJECT_ROOT, UNSET
 from backend.schemas import (
+    CharacterType,
     CreateRunRequest,
     KlineResponse,
     LongbridgeStatusResponse,
     LongbridgeSyncRequest,
     LongbridgeSyncResponse,
+    RecognitionType,
+    RelevanceType,
     RunDetail,
     RunSummary,
+    StockLookupResponse,
     TaskStatusResponse,
+    ThemeCreateRequest,
+    ThemeMarketType,
+    ThemePushLongbridgeResponse,
+    ThemeResponse,
+    ThemeStockBatchCreateRequest,
+    ThemeStockBatchCreateResponse,
+    ThemeStockCreateRequest,
+    ThemeStockItem,
+    ThemeStockUpdateRequest,
+    ThemeUpdateRequest,
 )
 from backend.services.kline_service import get_kline_data
 from backend.services.longbridge_service import (
     get_longbridge_status,
+    push_theme_to_longbridge,
     sync_run_to_longbridge,
 )
+from backend.services.quote_lookup_service import lookup_stock, normalize_symbol
 from backend.task_manager import TaskManager
 
 
@@ -217,6 +233,184 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
                 top_n=req.top_n,
                 dry_run=req.dry_run,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    # --- Theme & Stock Tagging Review Endpoints ---
+
+    @app.get("/api/stocks/lookup", response_model=StockLookupResponse)
+    def lookup_stock_endpoint(
+        symbol: str = Query(..., min_length=1, max_length=24),
+        market: ThemeMarketType = Query(...),
+    ) -> dict[str, object]:
+        try:
+            return lookup_stock(raw_symbol=symbol, market=market)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/themes", response_model=list[ThemeResponse])
+    def list_themes_endpoint(
+        market: ThemeMarketType | None = Query(default=None),
+        include_archived: bool = Query(default=False),
+    ) -> list[dict[str, object]]:
+        return db.list_themes(market=market, include_archived=include_archived)
+
+    @app.post("/api/themes", response_model=ThemeResponse, status_code=201)
+    def create_theme_endpoint(req: ThemeCreateRequest) -> dict[str, object]:
+        try:
+            return db.create_theme(
+                name=req.name,
+                market=req.market,
+                description=req.description,
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            status = 409 if "已存在" in msg else 400
+            raise HTTPException(status_code=status, detail=msg) from exc
+
+    @app.patch("/api/themes/{theme_id}", response_model=ThemeResponse)
+    def update_theme_endpoint(theme_id: int, req: ThemeUpdateRequest) -> dict[str, object]:
+        try:
+            updated = db.update_theme(
+                theme_id=theme_id,
+                name=req.name,
+                description=req.description,
+                is_archived=req.is_archived,
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            status = 409 if "已存在" in msg else 400
+            raise HTTPException(status_code=status, detail=msg) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="主题不存在")
+        return updated
+
+    @app.delete("/api/themes/{theme_id}")
+    def delete_theme_endpoint(theme_id: int) -> dict[str, bool]:
+        if not db.delete_theme(theme_id):
+            raise HTTPException(status_code=404, detail="主题不存在")
+        return {"deleted": True}
+
+    @app.get("/api/themes/{theme_id}/stocks", response_model=list[ThemeStockItem])
+    def list_theme_stocks_endpoint(
+        theme_id: int,
+        search: str | None = Query(default=None),
+        relevance: RelevanceType | None = Query(default=None),
+        character: CharacterType | None = Query(default=None),
+        recognition: RecognitionType | None = Query(default=None),
+    ) -> list[dict[str, object]]:
+        if db.get_theme(theme_id) is None:
+            raise HTTPException(status_code=404, detail="主题不存在")
+        return db.list_theme_stocks(
+            theme_id=theme_id,
+            search=search,
+            relevance=relevance,
+            character=character,
+            recognition=recognition,
+        )
+
+    @app.post("/api/themes/{theme_id}/stocks", response_model=ThemeStockItem, status_code=201)
+    def add_stock_to_theme_endpoint(
+        theme_id: int,
+        req: ThemeStockCreateRequest,
+    ) -> dict[str, object]:
+        theme = db.get_theme(theme_id)
+        if theme is None:
+            raise HTTPException(status_code=404, detail="主题不存在")
+        try:
+            stock_info = lookup_stock(raw_symbol=req.symbol, market=str(theme["market"]))
+            return db.add_stock_to_theme(
+                theme_id=theme_id,
+                symbol=str(stock_info["symbol"]),
+                name=str(stock_info["name"]),
+                market=str(theme["market"]),
+                relevance=req.relevance,
+                character=req.character,
+                recognition=req.recognition,
+                core_logic=req.core_logic,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post(
+        "/api/themes/{theme_id}/stocks/batch",
+        response_model=ThemeStockBatchCreateResponse,
+    )
+    def batch_add_stocks_to_theme_endpoint(
+        theme_id: int,
+        req: ThemeStockBatchCreateRequest,
+    ) -> dict[str, object]:
+        theme = db.get_theme(theme_id)
+        if theme is None:
+            raise HTTPException(status_code=404, detail="主题不存在")
+        market = str(theme["market"])
+        try:
+            normalized_items: list[dict[str, object]] = []
+            for item in req.items:
+                norm = normalize_symbol(item.symbol, market)
+                normalized_items.append(
+                    {
+                        "symbol": norm["symbol"],
+                        "name": item.name.strip() or norm["symbol"],
+                        "market": market,
+                        "relevance": item.relevance,
+                        "character": item.character,
+                        "recognition": item.recognition,
+                        "core_logic": item.core_logic,
+                    }
+                )
+            return db.batch_add_stocks_to_theme(theme_id=theme_id, items=normalized_items)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/api/themes/{theme_id}/stocks/{link_id}", response_model=ThemeStockItem)
+    def update_theme_stock_endpoint(
+        theme_id: int,
+        link_id: int,
+        req: ThemeStockUpdateRequest,
+    ) -> dict[str, object]:
+        fields = req.model_fields_set
+        updated = db.update_stock_theme(
+            theme_id=theme_id,
+            link_id=link_id,
+            relevance=req.relevance if "relevance" in fields else UNSET,
+            character=req.character if "character" in fields else UNSET,
+            recognition=req.recognition if "recognition" in fields else UNSET,
+            core_logic=req.core_logic if "core_logic" in fields else UNSET,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="主题关联标的记录不存在")
+        return updated
+
+    @app.delete("/api/themes/{theme_id}/stocks/{link_id}")
+    def delete_theme_stock_endpoint(theme_id: int, link_id: int) -> dict[str, bool]:
+        if not db.delete_stock_theme(theme_id=theme_id, link_id=link_id):
+            raise HTTPException(status_code=404, detail="主题关联标的记录不存在")
+        return {"deleted": True}
+
+    @app.post(
+        "/api/themes/{theme_id}/push-longbridge",
+        response_model=ThemePushLongbridgeResponse,
+    )
+    def push_theme_to_longbridge_endpoint(theme_id: int) -> dict[str, object]:
+        theme = db.get_theme(theme_id)
+        if theme is None:
+            raise HTTPException(status_code=404, detail="主题不存在")
+        stocks = db.list_theme_stocks(theme_id=theme_id)
+        try:
+            return push_theme_to_longbridge(theme=theme, stocks=stocks)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:

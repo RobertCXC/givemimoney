@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -6,7 +6,9 @@ import {
   CandlestickChart,
   Download,
   FileText,
+  FolderPlus,
   Palette,
+  Plus,
   Search,
   Send,
 } from 'lucide-react';
@@ -19,6 +21,7 @@ interface ResultsTableProps {
   onToggleColorScheme: () => void;
   onSelectStock: (stock: StockRow) => void;
   onOpenLongbridgeSync: () => void;
+  onAddStocksToTheme: (stocks: { symbol: string; name: string }[]) => void;
 }
 
 type SortKey =
@@ -45,6 +48,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   onToggleColorScheme,
   onSelectStock,
   onOpenLongbridgeSync,
+  onAddStocksToTheme,
 }) => {
   const [search, setSearch] = useState('');
   const [selectedPattern, setSelectedPattern] = useState<string>('ALL');
@@ -53,6 +57,11 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     run.strategy === 'stage2' ? 'rs_score' : 'relative_volume_10d',
   );
   const [sortAsc, setSortAsc] = useState(false);
+  const [selectedCodes, setSelectedCodes] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setSelectedCodes(new Set());
+  }, [run.id]);
 
   const isAshare = run.market === 'ashare';
   const isStage2 = run.strategy === 'stage2';
@@ -101,6 +110,50 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       return sortAsc ? diff : -diff;
     });
   }, [run.results, search, selectedPattern, selectedBoard, sortKey, sortAsc, isAshare]);
+
+  const filteredCodes = useMemo(
+    () => filteredRows.map((r) => String(r.code || r.symbol || '')).filter(Boolean),
+    [filteredRows],
+  );
+  const allFilteredSelected =
+    filteredCodes.length > 0 && filteredCodes.every((c) => selectedCodes.has(c));
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedCodes((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filteredCodes.forEach((c) => next.delete(c));
+      } else {
+        filteredCodes.forEach((c) => next.add(c));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectCode = (code: string) => {
+    setSelectedCodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(code)) {
+        next.delete(code);
+      } else {
+        next.add(code);
+      }
+      return next;
+    });
+  };
+
+  const handleBatchAddSelected = () => {
+    const chosen = run.results
+      .filter((r) => selectedCodes.has(String(r.code || r.symbol || '')))
+      .map((r) => ({
+        symbol: String(r.code || r.symbol || ''),
+        name: String(r.name || ''),
+      }))
+      .filter((item) => item.symbol);
+    if (chosen.length > 0) {
+      onAddStocksToTheme(chosen);
+    }
+  };
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -183,6 +236,17 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 
         {/* Right Actions */}
         <div className="flex flex-wrap items-center gap-2">
+          {selectedCodes.size > 0 && (
+            <button
+              type="button"
+              onClick={handleBatchAddSelected}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm cursor-pointer"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              批量加入主题 ({selectedCodes.size})
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleColorScheme}
@@ -227,6 +291,15 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-800/80 bg-slate-950/60 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
+              <th className="py-2.5 px-3 w-8">
+                <input
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAllFiltered}
+                  title="全选当前列表"
+                  className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+                />
+              </th>
               <th className="py-2.5 px-3">#</th>
               <th className="py-2.5 px-3">代码 / 名称</th>
               <th className="py-2.5 px-3">{isAshare ? '板块' : '交易所'}</th>
@@ -302,13 +375,13 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               </th>
               <th className="py-2.5 px-3">形态标签</th>
               <th className="py-2.5 px-3 text-right">7%止损价</th>
-              <th className="py-2.5 px-3 text-center">K线</th>
+              <th className="py-2.5 px-3 text-center">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60 text-xs">
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={14} className="py-12 text-center text-slate-500">
+                <td colSpan={15} className="py-12 text-center text-slate-500">
                   没有符合当前过滤条件的标的
                 </td>
               </tr>
@@ -325,6 +398,17 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                     onClick={() => onSelectStock(row)}
                     className="hover:bg-indigo-500/10 cursor-pointer transition-colors"
                   >
+                    <td
+                      className="py-2.5 px-3"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedCodes.has(code)}
+                        onChange={() => toggleSelectCode(code)}
+                        className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+                      />
+                    </td>
                     <td className="py-2.5 px-3 tabular-nums text-slate-500">{idx + 1}</td>
                     <td className="py-2.5 px-3">
                       <div className="font-mono font-semibold text-slate-100">{code}</div>
@@ -384,18 +468,32 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                     <td className="py-2.5 px-3 text-right tabular-nums text-rose-300">
                       {typeof row.stop_loss_7pct === 'number' ? row.stop_loss_7pct.toFixed(2) : '—'}
                     </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectStock(row);
-                        }}
-                        className="p-1.5 rounded-md bg-slate-800/80 hover:bg-indigo-500/30 text-indigo-300 transition-colors cursor-pointer"
-                        title="查看交互式 K 线与多均线"
-                      >
-                        <CandlestickChart className="w-3.5 h-3.5" />
-                      </button>
+                    <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddStocksToTheme([{ symbol: code, name: String(row.name || code) }]);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-slate-800/80 hover:bg-emerald-500/25 text-[11px] text-emerald-300 border border-slate-700/70 transition-colors cursor-pointer"
+                          title="加入细分主题"
+                        >
+                          <Plus className="w-3 h-3" />
+                          主题
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectStock(row);
+                          }}
+                          className="p-1.5 rounded-md bg-slate-800/80 hover:bg-indigo-500/30 text-indigo-300 transition-colors cursor-pointer"
+                          title="查看交互式 K 线与多均线"
+                        >
+                          <CandlestickChart className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );

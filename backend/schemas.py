@@ -8,6 +8,10 @@ from pydantic import BaseModel, Field
 
 MarketType = Literal["ashare", "us"]
 StrategyType = Literal["stage2", "livermore"]
+ThemeMarketType = Literal["CN", "US"]
+RelevanceType = Literal["核心正宗", "产业链受益", "纯情绪蹭概念"]
+CharacterType = Literal["连板妖股", "趋势中军", "20cm弹性", "跟风老庄"]
+RecognitionType = Literal["老龙头", "核心前排", "补涨小弟"]
 
 
 class AShareRunParams(BaseModel):
@@ -131,4 +135,106 @@ class LongbridgeSyncResponse(BaseModel):
     count: int
     previous_count: int | None = None
     symbols: list[str]
+    message: str
+
+
+class StockLookupResponse(BaseModel):
+    symbol: str
+    name: str
+    market: ThemeMarketType
+    source: str
+    eastmoney_url: str | None = None
+
+
+class ThemeCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    market: ThemeMarketType
+    description: str = Field(default="", max_length=200)
+
+
+class ThemeUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=200)
+    is_archived: bool | None = None
+
+
+class ThemeResponse(BaseModel):
+    id: int
+    name: str
+    market: ThemeMarketType
+    description: str
+    is_archived: bool
+    stock_count: int
+    created_at: str
+    updated_at: str
+
+
+class ThemeRefItem(BaseModel):
+    id: int
+    name: str
+
+
+class ThemeStockCreateRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=24)
+    relevance: RelevanceType | None = None
+    character: CharacterType | None = None
+    recognition: RecognitionType | None = None
+    core_logic: str = Field(default="", max_length=200)
+
+
+class ThemeStockBatchItem(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=24)
+    name: str = Field(..., min_length=1, max_length=100)
+    relevance: RelevanceType | None = None
+    character: CharacterType | None = None
+    recognition: RecognitionType | None = None
+    core_logic: str = Field(default="", max_length=200)
+
+
+class ThemeStockBatchCreateRequest(BaseModel):
+    items: list[ThemeStockBatchItem] = Field(..., min_length=1, max_length=500)
+
+
+class ThemeStockUpdateRequest(BaseModel):
+    relevance: RelevanceType | None = None
+    character: CharacterType | None = None
+    recognition: RecognitionType | None = None
+    core_logic: str | None = Field(default=None, max_length=200)
+
+
+class ThemeStockItem(BaseModel):
+    id: int
+    theme_id: int
+    symbol: str
+    name: str
+    market: ThemeMarketType
+    relevance: RelevanceType | None = None
+    character: CharacterType | None = None
+    recognition: RecognitionType | None = None
+    core_logic: str
+    updated_at: str
+    eastmoney_url: str | None = None
+    other_themes: list[ThemeRefItem] = Field(default_factory=list)
+
+
+class ThemeStockBatchCreateResponse(BaseModel):
+    added_count: int
+    skipped_count: int
+    added_items: list[ThemeStockItem]
+    skipped_symbols: list[str]
+
+
+class LongbridgeFailedSymbol(BaseModel):
+    symbol: str
+    reason: str
+
+
+class ThemePushLongbridgeResponse(BaseModel):
+    group_name: str
+    action: str
+    success_count: int
+    failed_count: int
+    previous_count: int
+    succeeded_symbols: list[str]
+    failed_symbols: list[LongbridgeFailedSymbol]
     message: str
