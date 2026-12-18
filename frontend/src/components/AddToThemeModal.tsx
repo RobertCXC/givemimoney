@@ -130,40 +130,44 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-zinc-900/30 flex items-center justify-center p-4"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="将选股标的加入细分主题"
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-slate-700/80 bg-slate-900 shadow-2xl overflow-hidden"
+        className="w-full max-w-lg rounded-xl bg-surface shadow-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Layers className="w-5 h-5 text-indigo-400" />
-            <h2 className="text-sm font-bold text-slate-100">
+            <Layers className="w-4 h-4 text-brand" />
+            <h2 className="text-sm font-semibold text-ink">
               将选股标的加入{market === 'CN' ? ' A 股' : '美股'}细分主题
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+            aria-label="关闭弹窗"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
           {/* Selected stocks preview */}
-          <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-1.5">
-            <div className="text-[11px] text-slate-400">
+          <div className="rounded-lg bg-canvas p-3 space-y-1.5">
+            <div className="text-[11px] font-medium text-ink-secondary tabular-nums">
               待加入标的（共 {stocks.length} 只）：
             </div>
             <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
               {stocks.map((s) => (
                 <span
                   key={s.symbol}
-                  className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-mono text-slate-200 border border-slate-700"
+                  className="px-2 py-0.5 rounded-md bg-surface text-[11px] font-mono text-ink border border-hairline"
                 >
                   {s.symbol} {s.name}
                 </span>
@@ -172,19 +176,19 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
           </div>
 
           {loading ? (
-            <div className="py-6 text-center text-xs text-slate-400">
+            <div className="py-6 text-center text-xs text-ink-muted">
               <Loader2 className="w-4 h-4 animate-spin inline mr-1.5" />
               加载主题列表...
             </div>
           ) : (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-300">目标主题</span>
+                <span className="text-xs font-medium text-ink-secondary">目标主题</span>
                 {themes.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setCreateMode((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-brand hover:underline cursor-pointer"
                   >
                     <FolderPlus className="w-3.5 h-3.5" />
                     {createMode ? '选择已有主题' : '新建主题'}
@@ -193,27 +197,27 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
               </div>
 
               {createMode ? (
-                <div className="space-y-2 rounded-lg bg-slate-950/70 border border-slate-800 p-3">
+                <div className="space-y-2 rounded-lg bg-canvas p-3">
                   <input
                     type="text"
                     placeholder="输入新主题名称..."
                     value={newThemeName}
                     onChange={(e) => setNewThemeName(e.target.value)}
-                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                    className="h-8 w-full rounded-lg bg-surface border border-control px-3 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
                   />
                   <input
                     type="text"
                     placeholder="简要说明（可选）"
                     value={newThemeDesc}
                     onChange={(e) => setNewThemeDesc(e.target.value)}
-                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                    className="h-8 w-full rounded-lg bg-surface border border-control px-3 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
                   />
                 </div>
               ) : (
                 <select
                   value={selectedThemeId ?? ''}
                   onChange={(e) => setSelectedThemeId(Number(e.target.value))}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  className="h-8 w-full rounded-lg bg-surface border border-control px-3 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                 >
                   {themes.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -229,7 +233,7 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
                   <select
                     value={relevance}
                     onChange={(e) => setRelevance(e.target.value as RelevanceType | '')}
-                    className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                    className="h-8 rounded-lg bg-surface border border-control px-2 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                   >
                     <option value="">相关度（可选）</option>
                     {RELEVANCE_OPTIONS.map((opt) => (
@@ -241,7 +245,7 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
                   <select
                     value={character}
                     onChange={(e) => setCharacter(e.target.value as CharacterType | '')}
-                    className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                    className="h-8 rounded-lg bg-surface border border-control px-2 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                   >
                     <option value="">股性（可选）</option>
                     {CHARACTER_OPTIONS.map((opt) => (
@@ -253,7 +257,7 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
                   <select
                     value={recognition}
                     onChange={(e) => setRecognition(e.target.value as RecognitionType | '')}
-                    className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                    className="h-8 rounded-lg bg-surface border border-control px-2 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                   >
                     <option value="">辨识度（可选）</option>
                     {RECOGNITION_OPTIONS.map((opt) => (
@@ -272,23 +276,23 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
                   value={coreLogic}
                   onChange={(e) => setCoreLogic(e.target.value)}
                   placeholder={market === 'CN' ? '一句话实锤（可选）' : '一句话逻辑备注（可选）'}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                  className="h-8 w-full rounded-lg bg-surface border border-control px-3 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
                 />
               )}
             </div>
           )}
 
           {error && (
-            <div className="rounded-lg bg-rose-950/40 border border-rose-500/30 p-3 text-xs text-rose-200">
+            <div className="rounded-lg bg-crimson-bg p-3 text-xs text-crimson">
               {error}
             </div>
           )}
 
           {result && (
-            <div className="rounded-lg bg-emerald-950/30 border border-emerald-500/30 p-3 text-xs text-emerald-200 flex items-center justify-between gap-2">
+            <div className="rounded-lg bg-emerald-bg p-3 text-xs text-ink flex items-center justify-between gap-2">
               <span className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                已加入 {result.added_count} 只标的
+                <CheckCircle2 className="w-4 h-4 text-emerald shrink-0" />
+                已加入 <strong className="font-mono">{result.added_count}</strong> 只标的
                 {result.skipped_count > 0 ? `，跳过 ${result.skipped_count} 只已存在标的` : ''}。
               </span>
               {selectedThemeId && onNavigateToTheme && (
@@ -298,7 +302,7 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
                     onNavigateToTheme(market, selectedThemeId);
                     onClose();
                   }}
-                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-brand hover:bg-brand-hover text-white text-[11px] font-semibold shrink-0 cursor-pointer"
                 >
                   前往查看
                 </button>
@@ -310,14 +314,14 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-lg text-xs text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 cursor-pointer"
+              className="h-8 px-3.5 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink bg-surface hover:bg-row-hover border border-control cursor-pointer"
             >
               {result ? '关闭' : '取消'}
             </button>
             <button
               type="submit"
               disabled={loading || submitting || stocks.length === 0}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white disabled:opacity-40 cursor-pointer"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               确认加入主题

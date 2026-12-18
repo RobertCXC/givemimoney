@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BarChart3, Layers, Radar, Sparkles, TrendingUp } from 'lucide-react';
+import { BarChart3, Layers, Radar, TrendingUp } from 'lucide-react';
 import { api } from './api/client';
 import { AddToThemeModal, type PendingThemeStock } from './components/AddToThemeModal';
 import { FunnelAndCharts } from './components/FunnelAndCharts';
@@ -96,7 +96,6 @@ export const App: React.FC = () => {
     [loadRunDetail, refreshRuns],
   );
 
-  // Initial load: fetch runs + check if a task is currently running
   useEffect(() => {
     refreshRuns(true);
     api
@@ -158,52 +157,72 @@ export const App: React.FC = () => {
   const isRunning = activeTask?.status === 'running';
 
   return (
-    <div className="h-screen flex flex-col overflow-hidden bg-slate-950 text-slate-100">
-      {/* Top Workspace Bar */}
-      <header className="h-13 shrink-0 border-b border-slate-800/80 bg-slate-900/90 px-4 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-            <TrendingUp className="w-4 h-4 text-white" />
+    <div className="h-screen flex flex-col overflow-hidden bg-canvas text-ink">
+      {/* Top Modern Header */}
+      <header className="h-12 shrink-0 border-b border-hairline bg-surface px-4 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-6 h-full">
+          <div className="flex items-center gap-2.5">
+            <div className="w-7 h-7 rounded-lg bg-brand flex items-center justify-center">
+              <TrendingUp className="w-4 h-4 text-white" />
+            </div>
+            <div className="flex items-baseline gap-2">
+              <h1 className="text-sm font-semibold tracking-tight text-ink">GiveMiMoney</h1>
+              <span className="hidden md:inline text-[11px] text-ink-muted">
+                趋势选股与题材复盘终端
+              </span>
+            </div>
           </div>
-          <div>
-            <h1 className="text-sm font-bold tracking-wide text-slate-100 leading-tight">
-              GiveMiMoney
-            </h1>
-            <p className="text-[11px] text-slate-400 leading-tight">
-              趋势选股 · 细分题材复盘胶水层
-            </p>
-          </div>
+
+          <nav className="flex items-center h-full gap-1" aria-label="主工作区导航">
+            <button
+              type="button"
+              onClick={() => setActiveTab('screener')}
+              className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
+                activeTab === 'screener'
+                  ? 'border-brand text-brand font-semibold'
+                  : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+              }`}
+            >
+              <Radar className="w-3.5 h-3.5" />
+              趋势选股看板
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('themes')}
+              className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
+                activeTab === 'themes'
+                  ? 'border-brand text-brand font-semibold'
+                  : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              细分领域复盘
+            </button>
+          </nav>
         </div>
 
-        <nav className="inline-flex rounded-lg bg-slate-950 p-1 border border-slate-800">
+        {/* Global Quote Convention Toggle */}
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setActiveTab('screener')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-              activeTab === 'screener'
-                ? 'bg-indigo-600/25 text-indigo-200 border border-indigo-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 border border-transparent'
-            }`}
+            onClick={() => setColorScheme((prev) => (prev === 'cn' ? 'us' : 'cn'))}
+            title="切换涨跌配色习惯（红涨绿跌 / 绿涨红跌）"
+            className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-control bg-surface hover:bg-row-hover text-xs font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
           >
-            <Radar className="w-3.5 h-3.5" />
-            趋势选股看板
+            <span className="inline-flex items-center gap-1" aria-hidden="true">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  colorScheme === 'cn' ? 'bg-crimson' : 'bg-emerald'
+                }`}
+              />
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  colorScheme === 'cn' ? 'bg-emerald' : 'bg-crimson'
+                }`}
+              />
+            </span>
+            <span>{colorScheme === 'cn' ? '红涨绿跌' : '绿涨红跌'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('themes')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-              activeTab === 'themes'
-                ? 'bg-indigo-600/25 text-indigo-200 border border-indigo-500/40 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 border border-transparent'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            细分领域复盘
-          </button>
-        </nav>
-
-        <div className="hidden sm:block text-[11px] text-slate-500">
-          本地 SQLite · 东财外链 / 长桥动态复盘
         </div>
       </header>
 
@@ -222,7 +241,7 @@ export const App: React.FC = () => {
           />
 
           <main className="flex-1 overflow-y-auto">
-            <div className="max-w-[1440px] mx-auto p-5 space-y-5">
+            <div className="max-w-[1480px] mx-auto p-4 space-y-3.5">
               {/* Top Parameter Control Panel */}
               <ParameterPanel
                 market={market}
@@ -238,12 +257,12 @@ export const App: React.FC = () => {
 
               {/* Error Banner */}
               {errorBanner && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-xs text-rose-200 flex items-center justify-between">
+                <div className="rounded-xl bg-crimson-bg px-4 py-3 text-xs text-crimson shadow-card flex items-center justify-between">
                   <span>{errorBanner}</span>
                   <button
                     type="button"
                     onClick={() => setErrorBanner(null)}
-                    className="text-rose-300 hover:text-white ml-4"
+                    className="text-crimson hover:underline ml-4 font-medium cursor-pointer"
                   >
                     关闭
                   </button>
@@ -260,17 +279,17 @@ export const App: React.FC = () => {
 
               {/* Dashboard Body */}
               {runDetail ? (
-                <div className="space-y-5">
-                  <div className="flex items-center justify-between">
+                <div className="space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                     <div className="flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-indigo-400" />
-                      <h2 className="text-sm font-bold text-slate-100">
+                      <BarChart3 className="w-4 h-4 text-ink-secondary" />
+                      <h2 className="text-sm font-semibold text-ink tabular-nums">
                         运行记录 #{runDetail.id} ·{' '}
                         {runDetail.market === 'ashare' ? 'A 股' : '美股'}{' '}
                         {runDetail.strategy === 'stage2' ? 'Stage 2 趋势模板' : 'Livermore 放量波段'}
                       </h2>
                     </div>
-                    <span className="text-xs text-slate-500">
+                    <span className="text-xs text-ink-muted">
                       点击表格任意行查看交互式 K 线与 MA5~MA200 均线，或勾选加入细分主题
                     </span>
                   </div>
@@ -280,9 +299,6 @@ export const App: React.FC = () => {
                   <ResultsTable
                     run={runDetail}
                     colorScheme={colorScheme}
-                    onToggleColorScheme={() =>
-                      setColorScheme((prev) => (prev === 'cn' ? 'us' : 'cn'))
-                    }
                     onSelectStock={(stock) => setKlineStock(stock)}
                     onOpenLongbridgeSync={() => setShowLongbridgeModal(true)}
                     onAddStocksToTheme={(stocks) =>
@@ -294,13 +310,13 @@ export const App: React.FC = () => {
                   />
                 </div>
               ) : (
-                <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 py-20 text-center space-y-3">
-                  <Sparkles className="w-8 h-8 text-indigo-400 mx-auto" />
-                  <div className="text-sm font-semibold text-slate-200">
-                    准备好开始你的趋势选股了吗？
+                <div className="rounded-xl bg-surface shadow-card py-20 text-center space-y-2.5">
+                  <Radar className="w-7 h-7 text-brand mx-auto" />
+                  <div className="text-sm font-semibold text-ink">
+                    尚未选定运行记录
                   </div>
-                  <p className="text-xs text-slate-400 max-w-md mx-auto">
-                    在上方选择 A 股或美股市场及策略参数，点击「开始在线选股」，后台将实时拉取行情并生成可视化漏斗与交互式多均线 K 线看板。
+                  <p className="text-xs text-ink-secondary max-w-md mx-auto leading-relaxed">
+                    在上方选择 A 股或美股市场及策略参数，点击「开始在线选股」，系统将拉取最新行情并生成筛选漏斗与多均线 K 线看板。
                   </p>
                 </div>
               )}

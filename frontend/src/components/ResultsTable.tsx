@@ -7,18 +7,17 @@ import {
   Download,
   FileText,
   FolderPlus,
-  Palette,
   Plus,
   Search,
   Send,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
 import type { ColorScheme, RunDetail, StockRow } from '../types/screener';
 
 interface ResultsTableProps {
   run: RunDetail;
   colorScheme: ColorScheme;
-  onToggleColorScheme: () => void;
   onSelectStock: (stock: StockRow) => void;
   onOpenLongbridgeSync: () => void;
   onAddStocksToTheme: (stocks: { symbol: string; name: string }[]) => void;
@@ -34,18 +33,9 @@ type SortKey =
   | 'market_cap'
   | 'dist_sma10_pct';
 
-const PATTERN_BADGE_STYLE: Record<string, string> = {
-  涨停突破: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
-  放量突破: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-  '缩量整理(VCP潜力)': 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
-  回踩10日线: 'bg-violet-500/20 text-violet-300 border-violet-500/40',
-  第二阶段多头: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
-};
-
 export const ResultsTable: React.FC<ResultsTableProps> = ({
   run,
   colorScheme,
-  onToggleColorScheme,
   onSelectStock,
   onOpenLongbridgeSync,
   onAddStocksToTheme,
@@ -66,8 +56,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   const isAshare = run.market === 'ashare';
   const isStage2 = run.strategy === 'stage2';
 
-  const upColor = colorScheme === 'cn' ? 'text-rose-400' : 'text-emerald-400';
-  const downColor = colorScheme === 'cn' ? 'text-emerald-400' : 'text-rose-400';
+  // Pure text coloring only (no full-cell/pill color wash)
+  const upColor = colorScheme === 'cn' ? 'text-crimson' : 'text-emerald';
+  const downColor = colorScheme === 'cn' ? 'text-emerald' : 'text-crimson';
 
   const boards = useMemo(() => {
     const set = new Set<string>();
@@ -165,27 +156,27 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   };
 
   const renderSortIcon = (key: SortKey) => {
-    if (sortKey !== key) return <ArrowUpDown className="w-3 h-3 text-slate-600" />;
+    if (sortKey !== key) return <ArrowUpDown className="w-3 h-3 text-ink-muted/60" />;
     return sortAsc ? (
-      <ArrowUp className="w-3 h-3 text-indigo-400" />
+      <ArrowUp className="w-3 h-3 text-brand" />
     ) : (
-      <ArrowDown className="w-3 h-3 text-indigo-400" />
+      <ArrowDown className="w-3 h-3 text-brand" />
     );
   };
 
   return (
-    <section className="rounded-xl border border-slate-800/80 bg-slate-900/70 overflow-hidden">
+    <section className="rounded-xl bg-surface shadow-card overflow-hidden">
       {/* Toolbar */}
-      <div className="p-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="px-4 py-3.5 border-b border-hairline flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               placeholder="搜索代码或名称..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pl-8 pr-3 py-1.5 w-48 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+              className="h-8 pl-8 pr-3 w-44 rounded-lg bg-surface border border-control text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
             />
           </div>
 
@@ -193,7 +184,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
             <select
               value={selectedBoard}
               onChange={(e) => setSelectedBoard(e.target.value)}
-              className="rounded-lg bg-slate-950 border border-slate-700/80 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+              className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
             >
               <option value="ALL">全部{isAshare ? '板块' : '交易所'}</option>
               {boards.map((b) => (
@@ -204,33 +195,38 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
             </select>
           )}
 
-          {/* Pattern filter pills */}
+          {/* Pattern filter pills (low-saturation pastel capsules) */}
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setSelectedPattern('ALL')}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+              className={`px-3 py-1 rounded-full text-[11px] font-medium transition-all cursor-pointer ${
                 selectedPattern === 'ALL'
-                  ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40'
-                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                  ? 'bg-ink text-white font-semibold'
+                  : 'bg-subtle text-ink-secondary hover:text-ink'
               }`}
             >
-              全部 ({run.results.length})
+              全部 <span className="font-mono tabular-nums">({run.results.length})</span>
             </button>
-            {patterns.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => setSelectedPattern(tag === selectedPattern ? 'ALL' : tag)}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
-                  selectedPattern === tag
-                    ? PATTERN_BADGE_STYLE[tag] || 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40'
-                    : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
-                }`}
-              >
-                {tag}
-              </button>
-            ))}
+            {patterns.map((tag) => {
+              const active = selectedPattern === tag;
+              const badgeClass =
+                PATTERN_BADGE_CLASSES[tag] || 'bg-subtle text-ink-secondary';
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setSelectedPattern(active ? 'ALL' : tag)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-medium transition-all cursor-pointer ${badgeClass} ${
+                    active
+                      ? 'ring-1 ring-current font-semibold'
+                      : 'opacity-80 hover:opacity-100'
+                  }`}
+                >
+                  {tag}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -240,36 +236,26 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
             <button
               type="button"
               onClick={handleBatchAddSelected}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5" />
               批量加入主题 ({selectedCodes.size})
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onToggleColorScheme}
-            title="切换红涨绿跌 / 绿涨红跌"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-slate-800/80 hover:bg-slate-800 text-slate-300 border border-slate-700/80 cursor-pointer"
-          >
-            <Palette className="w-3.5 h-3.5 text-slate-400" />
-            {colorScheme === 'cn' ? '红涨绿跌' : '绿涨红跌'}
-          </button>
-
           <a
             href={api.getExportUrl(run.id, 'csv')}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-slate-800/80 hover:bg-slate-800 text-slate-200 border border-slate-700/80"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors"
           >
-            <Download className="w-3.5 h-3.5 text-cyan-400" />
+            <Download className="w-3.5 h-3.5" />
             导出 CSV
           </a>
 
           <a
             href={api.getExportUrl(run.id, 'codes')}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-slate-800/80 hover:bg-slate-800 text-slate-200 border border-slate-700/80"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors"
           >
-            <FileText className="w-3.5 h-3.5 text-indigo-400" />
+            <FileText className="w-3.5 h-3.5" />
             导出代码
           </a>
 
@@ -277,7 +263,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
             <button
               type="button"
               onClick={onOpenLongbridgeSync}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-brand-tint hover:bg-brand hover:text-white text-brand transition-colors cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               同步到长桥自选
@@ -286,102 +272,103 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         </div>
       </div>
 
-      {/* Table */}
-      <div className="overflow-x-auto">
+      {/* Data Table */}
+      <div className="overflow-x-auto max-h-[65vh]">
         <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-slate-800/80 bg-slate-950/60 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
-              <th className="py-2.5 px-3 w-8">
+          <thead className="sticky top-0 z-10 bg-[#F9FAFB]">
+            <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
+              <th className="py-3 px-3.5 w-8">
                 <input
                   type="checkbox"
                   checked={allFilteredSelected}
                   onChange={toggleSelectAllFiltered}
                   title="全选当前列表"
-                  className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+                  aria-label="全选当前列表"
+                  className="rounded border-control accent-brand cursor-pointer"
                 />
               </th>
-              <th className="py-2.5 px-3">#</th>
-              <th className="py-2.5 px-3">代码 / 名称</th>
-              <th className="py-2.5 px-3">{isAshare ? '板块' : '交易所'}</th>
+              <th className="py-3 px-3.5">#</th>
+              <th className="py-3 px-3.5">代码 / 名称</th>
+              <th className="py-3 px-3.5">{isAshare ? '板块' : '交易所'}</th>
               <th
-                className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-200"
+                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                 onClick={() => toggleSort('close')}
               >
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center justify-end gap-1">
                   收盘价 {renderSortIcon('close')}
                 </span>
               </th>
               <th
-                className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-200"
+                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                 onClick={() => toggleSort('change_pct')}
               >
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center justify-end gap-1">
                   涨跌幅 {renderSortIcon('change_pct')}
                 </span>
               </th>
               {isStage2 && (
                 <th
-                  className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-200"
+                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                   onClick={() => toggleSort('rs_score')}
                 >
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center justify-end gap-1">
                     RS评分 {renderSortIcon('rs_score')}
                   </span>
                 </th>
               )}
               {isStage2 && (
                 <th
-                  className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-200"
+                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                   onClick={() => toggleSort('aligned_days')}
                 >
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center justify-end gap-1">
                     齐头天数 {renderSortIcon('aligned_days')}
                   </span>
                 </th>
               )}
               {isStage2 && (
                 <th
-                  className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-200"
+                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                   onClick={() => toggleSort('pct_from_52w_high')}
                 >
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center justify-end gap-1">
                     距52周高 {renderSortIcon('pct_from_52w_high')}
                   </span>
                 </th>
               )}
               <th
-                className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-200"
+                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                 onClick={() => toggleSort('relative_volume_10d')}
               >
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center justify-end gap-1">
                   10日量比 {renderSortIcon('relative_volume_10d')}
                 </span>
               </th>
               <th
-                className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-200"
+                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                 onClick={() => toggleSort('dist_sma10_pct')}
               >
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center justify-end gap-1">
                   偏离MA10 {renderSortIcon('dist_sma10_pct')}
                 </span>
               </th>
               <th
-                className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-200"
+                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                 onClick={() => toggleSort('market_cap')}
               >
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center justify-end gap-1">
                   市值({isAshare ? '亿' : 'B'}) {renderSortIcon('market_cap')}
                 </span>
               </th>
-              <th className="py-2.5 px-3">形态标签</th>
-              <th className="py-2.5 px-3 text-right">7%止损价</th>
-              <th className="py-2.5 px-3 text-center">操作</th>
+              <th className="py-3 px-3.5">形态标签</th>
+              <th className="py-3 px-3.5 text-right">7%止损价</th>
+              <th className="py-3 px-3.5 text-center">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800/60 text-xs">
+          <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={15} className="py-12 text-center text-slate-500">
+                <td colSpan={15} className="py-12 text-center text-ink-muted">
                   没有符合当前过滤条件的标的
                 </td>
               </tr>
@@ -389,86 +376,95 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               filteredRows.map((row, idx) => {
                 const code = String(row.code || row.symbol || '');
                 const chg = Number(row.change_pct ?? 0);
-                const chgClass = chg > 0 ? upColor : chg < 0 ? downColor : 'text-slate-300';
+                const chgClass = chg > 0 ? upColor : chg < 0 ? downColor : 'text-ink-secondary';
                 const mcap = isAshare ? row.market_cap_yi : row.market_cap_b;
+                const checked = selectedCodes.has(code);
+                const badgeClass =
+                  PATTERN_BADGE_CLASSES[row.pattern_tag] || 'bg-subtle text-ink-secondary';
 
                 return (
                   <tr
                     key={`${code}-${idx}`}
                     onClick={() => onSelectStock(row)}
-                    className="hover:bg-indigo-500/10 cursor-pointer transition-colors"
+                    className={`cursor-pointer transition-colors ${
+                      checked ? 'bg-brand-tint/50 hover:bg-brand-tint/70' : 'hover:bg-row-hover'
+                    }`}
                   >
-                    <td
-                      className="py-2.5 px-3"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <td className="py-3 px-3.5" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
-                        checked={selectedCodes.has(code)}
+                        checked={checked}
                         onChange={() => toggleSelectCode(code)}
-                        className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+                        aria-label={`选择 ${code} ${row.name}`}
+                        className="rounded border-control accent-brand cursor-pointer"
                       />
                     </td>
-                    <td className="py-2.5 px-3 tabular-nums text-slate-500">{idx + 1}</td>
-                    <td className="py-2.5 px-3">
-                      <div className="font-mono font-semibold text-slate-100">{code}</div>
-                      <div className="text-[11px] text-slate-400 truncate max-w-[150px]">
+                    <td className="py-3 px-3.5 font-mono tabular-nums text-ink-muted">
+                      {idx + 1}
+                    </td>
+                    <td className="py-3 px-3.5">
+                      <div className="font-mono font-semibold text-ink leading-tight">{code}</div>
+                      <div className="text-[11px] text-ink-secondary truncate max-w-[140px] leading-tight mt-0.5">
                         {row.name}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-slate-400">
+                    <td className="py-3 px-3.5 text-ink-secondary whitespace-nowrap">
                       {String((isAshare ? row.board : row.exchange) || '—')}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-slate-100">
+                    <td className="py-3 px-3.5 text-right font-mono font-semibold tabular-nums text-ink">
                       {typeof row.close === 'number' ? row.close.toFixed(2) : '—'}
                     </td>
-                    <td className={`py-2.5 px-3 text-right font-semibold tabular-nums ${chgClass}`}>
+                    {/* Change %: pure text coloring, zero background fill */}
+                    <td className={`py-3 px-3.5 text-right font-mono font-medium tabular-nums ${chgClass}`}>
                       {chg > 0 ? `+${chg.toFixed(2)}%` : `${chg.toFixed(2)}%`}
                     </td>
                     {isStage2 && (
-                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-amber-300">
+                      <td className="py-3 px-3.5 text-right font-mono font-medium tabular-nums text-ink">
                         {typeof row.rs_score === 'number' ? row.rs_score.toFixed(1) : '—'}
                       </td>
                     )}
                     {isStage2 && (
-                      <td className="py-2.5 px-3 text-right tabular-nums text-cyan-300">
+                      <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary">
                         {typeof row.aligned_days === 'number' ? `${row.aligned_days}日` : '—'}
                       </td>
                     )}
                     {isStage2 && (
-                      <td className="py-2.5 px-3 text-right tabular-nums text-slate-300">
+                      <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary">
                         {typeof row.pct_from_52w_high === 'number'
                           ? `${row.pct_from_52w_high.toFixed(1)}%`
                           : '—'}
                       </td>
                     )}
-                    <td className="py-2.5 px-3 text-right tabular-nums text-slate-200">
+                    <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink">
                       {typeof row.relative_volume_10d === 'number'
                         ? row.relative_volume_10d.toFixed(2)
                         : '—'}
                     </td>
-                    <td className="py-2.5 px-3 text-right tabular-nums text-slate-300">
+                    <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary">
                       {typeof row.dist_sma10_pct === 'number'
                         ? `${row.dist_sma10_pct > 0 ? '+' : ''}${row.dist_sma10_pct.toFixed(2)}%`
                         : '—'}
                     </td>
-                    <td className="py-2.5 px-3 text-right tabular-nums text-slate-300">
+                    <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary">
                       {typeof mcap === 'number' ? mcap.toFixed(1) : '—'}
                     </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <span
-                        className={`inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-medium border ${
-                          PATTERN_BADGE_STYLE[row.pattern_tag] ||
-                          'bg-slate-800 text-slate-300 border-slate-700'
-                        }`}
-                      >
-                        {row.pattern_tag || '—'}
-                      </span>
+                    <td className="py-3 px-3.5 whitespace-nowrap">
+                      {row.pattern_tag ? (
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium ${badgeClass}`}
+                        >
+                          {row.pattern_tag}
+                        </span>
+                      ) : (
+                        <span className="text-ink-muted">—</span>
+                      )}
                     </td>
-                    <td className="py-2.5 px-3 text-right tabular-nums text-rose-300">
-                      {typeof row.stop_loss_7pct === 'number' ? row.stop_loss_7pct.toFixed(2) : '—'}
+                    <td className="py-3 px-3.5 text-right font-mono tabular-nums text-crimson">
+                      {typeof row.stop_loss_7pct === 'number'
+                        ? row.stop_loss_7pct.toFixed(2)
+                        : '—'}
                     </td>
-                    <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                    <td className="py-3 px-3.5 text-center whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
@@ -476,7 +472,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                             e.stopPropagation();
                             onAddStocksToTheme([{ symbol: code, name: String(row.name || code) }]);
                           }}
-                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-slate-800/80 hover:bg-emerald-500/25 text-[11px] text-emerald-300 border border-slate-700/70 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg bg-surface hover:bg-brand-tint text-[11px] font-medium text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
                           title="加入细分主题"
                         >
                           <Plus className="w-3 h-3" />
@@ -488,8 +484,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                             e.stopPropagation();
                             onSelectStock(row);
                           }}
-                          className="p-1.5 rounded-md bg-slate-800/80 hover:bg-indigo-500/30 text-indigo-300 transition-colors cursor-pointer"
+                          className="p-1.5 rounded-lg bg-surface hover:bg-brand-tint text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
                           title="查看交互式 K 线与多均线"
+                          aria-label={`查看 ${code} K线`}
                         >
                           <CandlestickChart className="w-3.5 h-3.5" />
                         </button>

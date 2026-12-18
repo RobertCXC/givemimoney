@@ -8,6 +8,8 @@ import {
   FolderPlus,
   Layers,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Search,
@@ -54,28 +56,29 @@ function formatDateTime(iso: string): string {
 }
 
 const RELEVANCE_STYLE: Record<RelevanceType, string> = {
-  核心正宗: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
-  产业链受益: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
-  纯情绪蹭概念: 'bg-slate-700/60 text-slate-300 border-slate-600',
+  核心正宗: 'bg-[#FEF2F2] text-[#B91C1C] font-semibold',
+  产业链受益: 'bg-subtle text-ink font-medium',
+  纯情绪蹭概念: 'bg-surface border border-hairline text-ink-muted',
 };
 
 const CHARACTER_STYLE: Record<CharacterType, string> = {
-  连板妖股: 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/40',
-  趋势中军: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40',
-  '20cm弹性': 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40',
-  跟风老庄: 'bg-slate-700/60 text-slate-300 border-slate-600',
+  连板妖股: 'bg-[#FFFBEB] text-[#B45309] font-semibold',
+  趋势中军: 'bg-subtle text-ink font-medium',
+  '20cm弹性': 'bg-[#ECFDF5] text-[#047857] font-medium',
+  跟风老庄: 'bg-surface border border-hairline text-ink-muted',
 };
 
 const RECOGNITION_STYLE: Record<RecognitionType, string> = {
-  老龙头: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
-  核心前排: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
-  补涨小弟: 'bg-slate-700/60 text-slate-300 border-slate-600',
+  老龙头: 'bg-[#FFFBEB] text-[#B45309] font-semibold',
+  核心前排: 'bg-[#ECFDF5] text-[#047857] font-medium',
+  补涨小弟: 'bg-surface border border-hairline text-ink-muted',
 };
 
 export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   initialTarget,
   onConsumeInitialTarget,
 }) => {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [market, setMarket] = useState<ThemeMarketType>(initialTarget?.market ?? 'CN');
   const [includeArchived, setIncludeArchived] = useState(false);
   const [themes, setThemes] = useState<Theme[]>([]);
@@ -129,7 +132,6 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
 
   const selectedTheme = themes.find((t) => t.id === selectedThemeId) || null;
 
-  // Apply external navigation target (e.g. jump from AddToThemeModal)
   useEffect(() => {
     if (initialTarget) {
       setMarket(initialTarget.market);
@@ -392,268 +394,315 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   return (
     <div className="flex-1 flex overflow-hidden">
       {/* Left Theme Sidebar */}
-      <aside className="w-72 shrink-0 border-r border-slate-800/80 bg-slate-900/60 flex flex-col h-full">
-        {/* Market Switcher */}
-        <div className="p-3 border-b border-slate-800/80 space-y-2.5">
-          <div className="grid grid-cols-2 rounded-lg bg-slate-950 p-1 border border-slate-800">
-            <button
-              type="button"
-              onClick={() => setMarket('CN')}
-              className={`py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                market === 'CN'
-                  ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-            >
-              🇨🇳 A 股题材
-            </button>
-            <button
-              type="button"
-              onClick={() => setMarket('US')}
-              className={`py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
-                market === 'US'
-                  ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
-              }`}
-            >
-              🇺🇸 美股赛道
-            </button>
-          </div>
-
+      {sidebarCollapsed ? (
+        <aside className="w-11 shrink-0 border-r border-hairline bg-surface flex flex-col items-center py-3 gap-3">
           <button
             type="button"
-            onClick={() => setShowCreateForm((v) => !v)}
-            className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold bg-indigo-600/90 hover:bg-indigo-500 text-white transition-colors cursor-pointer"
+            onClick={() => setSidebarCollapsed(false)}
+            title="展开主题清单"
+            aria-label="展开主题清单"
+            className="p-1.5 rounded-lg text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
           >
-            <FolderPlus className="w-3.5 h-3.5" />
-            新建{market === 'CN' ? ' A 股' : '美股'}主题
+            <PanelLeftOpen className="w-4 h-4" />
           </button>
-
-          {showCreateForm && (
-            <form
-              onSubmit={handleCreateTheme}
-              className="rounded-lg bg-slate-950 border border-slate-700/80 p-2.5 space-y-2"
-            >
-              <input
-                type="text"
-                placeholder={market === 'CN' ? '主题名称（如：稳定币）' : '主题名称（如：量子计算）'}
-                value={newThemeName}
-                onChange={(e) => setNewThemeName(e.target.value)}
-                autoFocus
-                className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-              />
-              <input
-                type="text"
-                placeholder="简要说明（可选）"
-                value={newThemeDesc}
-                onChange={(e) => setNewThemeDesc(e.target.value)}
-                className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-              />
-              <div className="flex items-center justify-end gap-1.5">
+          <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+            {themes.length}
+          </span>
+        </aside>
+      ) : (
+        <aside className="w-64 shrink-0 border-r border-hairline bg-surface flex flex-col h-full">
+          {/* Market Switcher & Collapse Header */}
+          <div className="p-3 border-b border-hairline space-y-2.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className="flex-1 grid grid-cols-2 rounded-lg bg-subtle p-1"
+                role="group"
+                aria-label="切换题材市场"
+              >
                 <button
                   type="button"
-                  onClick={() => setShowCreateForm(false)}
-                  className="px-2 py-1 rounded text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                  onClick={() => setMarket('CN')}
+                  className={`py-1 rounded-md text-xs transition-all cursor-pointer ${
+                    market === 'CN'
+                      ? 'bg-surface text-brand font-semibold shadow-xs'
+                      : 'text-ink-secondary hover:text-ink font-medium'
+                  }`}
                 >
-                  取消
+                  A 股题材
                 </button>
                 <button
-                  type="submit"
-                  disabled={creatingTheme || !newThemeName.trim()}
-                  className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-[11px] font-semibold text-white disabled:opacity-50 cursor-pointer"
+                  type="button"
+                  onClick={() => setMarket('US')}
+                  className={`py-1 rounded-md text-xs transition-all cursor-pointer ${
+                    market === 'US'
+                      ? 'bg-surface text-brand font-semibold shadow-xs'
+                      : 'text-ink-secondary hover:text-ink font-medium'
+                  }`}
                 >
-                  {creatingTheme ? '创建中...' : '创建'}
+                  美股赛道
                 </button>
               </div>
-            </form>
-          )}
-        </div>
 
-        {/* Theme List */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
-          {loadingThemes && themes.length === 0 ? (
-            <div className="py-10 flex justify-center text-slate-500">
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(true)}
+                title="收起主题清单"
+                aria-label="收起主题清单"
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+              >
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              </button>
             </div>
-          ) : themes.length === 0 ? (
-            <div className="text-center py-10 px-4 text-xs text-slate-500">
-              暂无{market === 'CN' ? ' A 股' : '美股'}主题，点击上方按钮创建一个细分赛道。
-            </div>
-          ) : (
-            themes.map((t) => {
-              const active = t.id === selectedThemeId;
-              const isEditing = editingThemeId === t.id;
-              const isConfirmDelete = confirmDeleteThemeId === t.id;
 
-              if (isEditing) {
-                return (
-                  <div
-                    key={t.id}
-                    className="rounded-lg bg-slate-950 border border-indigo-500/50 p-2.5 space-y-2"
+            <button
+              type="button"
+              onClick={() => setShowCreateForm((v) => !v)}
+              className="w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              新建{market === 'CN' ? ' A 股' : '美股'}主题
+            </button>
+
+            {showCreateForm && (
+              <form
+                onSubmit={handleCreateTheme}
+                className="rounded-lg bg-canvas p-2.5 space-y-2"
+              >
+                <input
+                  type="text"
+                  placeholder={market === 'CN' ? '主题名称（如：稳定币）' : '主题名称（如：量子计算）'}
+                  value={newThemeName}
+                  onChange={(e) => setNewThemeName(e.target.value)}
+                  autoFocus
+                  className="h-8 w-full rounded-lg bg-surface border border-control px-2.5 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="简要说明（可选）"
+                  value={newThemeDesc}
+                  onChange={(e) => setNewThemeDesc(e.target.value)}
+                  className="h-8 w-full rounded-lg bg-surface border border-control px-2.5 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateForm(false)}
+                    className="px-2 py-1 rounded-lg text-[11px] text-ink-secondary hover:text-ink cursor-pointer"
                   >
-                    <input
-                      type="text"
-                      value={editThemeName}
-                      onChange={(e) => setEditThemeName(e.target.value)}
-                      className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      placeholder="主题说明（可选）"
-                      value={editThemeDesc}
-                      onChange={(e) => setEditThemeDesc(e.target.value)}
-                      className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
-                    />
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setEditingThemeId(null)}
-                        className="px-2 py-0.5 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSaveThemeEdit(t.id)}
-                        className="px-2 py-0.5 rounded bg-indigo-600 text-[11px] text-white cursor-pointer"
-                      >
-                        保存
-                      </button>
-                    </div>
-                  </div>
-                );
-              }
-
-              return (
-                <div
-                  key={t.id}
-                  onClick={() => {
-                    setSelectedThemeId(t.id);
-                    setConfirmDeleteThemeId(null);
-                  }}
-                  className={`group rounded-lg p-2.5 cursor-pointer transition-all border ${
-                    active
-                      ? 'bg-indigo-500/15 border-indigo-500/40 shadow-sm'
-                      : 'bg-slate-900/40 border-transparent hover:bg-slate-800/70 hover:border-slate-700/60'
-                  } ${t.is_archived ? 'opacity-65' : ''}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-semibold text-slate-100 truncate">
-                        {t.name}
-                      </span>
-                      {t.is_archived && (
-                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700 shrink-0">
-                          已归档
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-300 shrink-0">
-                      {t.stock_count}
-                    </span>
-                  </div>
-
-                  {t.description && (
-                    <p className="text-[11px] text-slate-400 truncate mt-1">{t.description}</p>
-                  )}
-
-                  {/* Row Actions */}
-                  <div
-                    className={`mt-2 pt-1.5 border-t border-slate-800/60 flex items-center justify-end gap-1 ${
-                      active || isConfirmDelete
-                        ? 'opacity-100'
-                        : 'opacity-0 group-hover:opacity-100'
-                    } transition-opacity`}
-                    onClick={(e) => e.stopPropagation()}
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={creatingTheme || !newThemeName.trim()}
+                    className="px-2.5 py-1 rounded-lg bg-brand hover:bg-brand-hover text-[11px] font-semibold text-white disabled:opacity-40 cursor-pointer"
                   >
-                    {isConfirmDelete ? (
-                      <>
-                        <span className="text-[10px] text-rose-300 mr-auto">确认删除？</span>
+                    {creatingTheme ? '创建中...' : '创建'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          {/* Theme List (rounded items without harsh dividers) */}
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+            {loadingThemes && themes.length === 0 ? (
+              <div className="py-10 flex justify-center text-ink-muted">
+                <Loader2 className="w-4 h-4 animate-spin" />
+              </div>
+            ) : themes.length === 0 ? (
+              <div className="text-center py-10 px-4 text-xs text-ink-muted leading-relaxed">
+                暂无{market === 'CN' ? ' A 股' : '美股'}主题，点击上方按钮创建一个细分赛道。
+              </div>
+            ) : (
+              themes.map((t) => {
+                const active = t.id === selectedThemeId;
+                const isEditing = editingThemeId === t.id;
+                const isConfirmDelete = confirmDeleteThemeId === t.id;
+
+                if (isEditing) {
+                  return (
+                    <div key={t.id} className="rounded-lg bg-brand-tint p-2.5 space-y-2">
+                      <input
+                        type="text"
+                        value={editThemeName}
+                        onChange={(e) => setEditThemeName(e.target.value)}
+                        className="h-8 w-full rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        placeholder="主题说明（可选）"
+                        value={editThemeDesc}
+                        onChange={(e) => setEditThemeDesc(e.target.value)}
+                        className="h-8 w-full rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none"
+                      />
+                      <div className="flex justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleDeleteTheme(t.id)}
-                          className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-[10px] text-white cursor-pointer"
-                        >
-                          确定
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteThemeId(null)}
-                          className="px-2 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300 cursor-pointer"
+                          onClick={() => setEditingThemeId(null)}
+                          className="px-2 py-1 rounded-lg text-[11px] text-ink-secondary hover:text-ink cursor-pointer"
                         >
                           取消
                         </button>
-                      </>
-                    ) : (
-                      <>
                         <button
                           type="button"
-                          title="重命名 / 编辑说明"
-                          onClick={() => {
-                            setEditingThemeId(t.id);
-                            setEditThemeName(t.name);
-                            setEditThemeDesc(t.description);
-                          }}
-                          className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+                          onClick={() => handleSaveThemeEdit(t.id)}
+                          className="px-2.5 py-1 rounded-lg bg-brand hover:bg-brand-hover text-[11px] font-medium text-white cursor-pointer"
                         >
-                          <Pencil className="w-3 h-3" />
+                          保存
                         </button>
-                        <button
-                          type="button"
-                          title={t.is_archived ? '取消归档' : '归档主题'}
-                          onClick={() => handleToggleArchive(t)}
-                          className="p-1 rounded text-slate-400 hover:text-amber-300 hover:bg-slate-800 cursor-pointer"
-                        >
-                          {t.is_archived ? (
-                            <ArchiveRestore className="w-3 h-3" />
-                          ) : (
-                            <Archive className="w-3 h-3" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          title="删除主题"
-                          onClick={() => setConfirmDeleteThemeId(t.id)}
-                          className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+                      </div>
+                    </div>
+                  );
+                }
 
-        {/* Footer Archive Toggle */}
-        <div className="px-3 py-2.5 border-t border-slate-800/80">
-          <label className="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeArchived}
-              onChange={(e) => setIncludeArchived(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0"
-            />
-            显示已归档主题
-          </label>
-        </div>
-      </aside>
+                return (
+                  <div
+                    key={t.id}
+                    onClick={() => {
+                      setSelectedThemeId(t.id);
+                      setConfirmDeleteThemeId(null);
+                    }}
+                    className={`group relative rounded-lg px-3 py-2.5 cursor-pointer transition-colors overflow-hidden ${
+                      active ? 'bg-brand-tint' : 'bg-transparent hover:bg-row-hover'
+                    } ${t.is_archived ? 'opacity-65' : ''}`}
+                  >
+                    {active && (
+                      <span
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-brand"
+                        aria-hidden="true"
+                      />
+                    )}
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`text-xs truncate ${
+                            active ? 'font-semibold text-ink' : 'font-medium text-ink'
+                          }`}
+                        >
+                          {t.name}
+                        </span>
+                        {t.is_archived && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-subtle text-ink-muted shrink-0">
+                            已归档
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
+                          active
+                            ? 'bg-white/80 text-brand font-semibold'
+                            : 'bg-subtle text-ink-secondary'
+                        }`}
+                      >
+                        {t.stock_count}
+                      </span>
+                    </div>
+
+                    {t.description && (
+                      <p className="text-[11px] text-ink-secondary truncate mt-1">{t.description}</p>
+                    )}
+
+                    {/* Row Actions */}
+                    <div
+                      className={`mt-2 pt-1.5 flex items-center justify-end gap-1 ${
+                        active || isConfirmDelete
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover:opacity-100'
+                      } transition-opacity`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {isConfirmDelete ? (
+                        <>
+                          <span className="text-[10px] text-crimson font-medium mr-auto">
+                            确认删除？
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTheme(t.id)}
+                            className="px-2 py-0.5 rounded-md bg-crimson hover:opacity-90 text-[10px] font-medium text-white cursor-pointer"
+                          >
+                            确定
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteThemeId(null)}
+                            className="px-2 py-0.5 rounded-md bg-surface border border-control text-[10px] text-ink-secondary cursor-pointer"
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            title="重命名 / 编辑说明"
+                            onClick={() => {
+                              setEditingThemeId(t.id);
+                              setEditThemeName(t.name);
+                              setEditThemeDesc(t.description);
+                            }}
+                            className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-white/80 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title={t.is_archived ? '取消归档' : '归档主题'}
+                            onClick={() => handleToggleArchive(t)}
+                            className="p-1 rounded-md text-ink-muted hover:text-ochre hover:bg-white/80 cursor-pointer"
+                          >
+                            {t.is_archived ? (
+                              <ArchiveRestore className="w-3 h-3" />
+                            ) : (
+                              <Archive className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            title="删除主题"
+                            onClick={() => setConfirmDeleteThemeId(t.id)}
+                            className="p-1 rounded-md text-ink-muted hover:text-crimson hover:bg-white/80 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Footer Archive Toggle */}
+          <div className="px-3.5 py-2.5 border-t border-hairline bg-surface shrink-0">
+            <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeArchived}
+                onChange={(e) => setIncludeArchived(e.target.checked)}
+                className="rounded border-control accent-brand cursor-pointer"
+              />
+              显示已归档主题
+            </label>
+          </div>
+        </aside>
+      )}
 
       {/* Main Content */}
       <main className="flex-1 overflow-y-auto">
-        <div className="max-w-[1440px] mx-auto p-5 space-y-4">
+        <div className="max-w-[1480px] mx-auto p-4 lg:p-5 space-y-4">
           {bannerError && (
-            <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-xs text-rose-200 flex items-center justify-between">
+            <div className="rounded-xl bg-crimson-bg px-4 py-3 text-xs text-crimson shadow-card flex items-center justify-between">
               <span className="flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                <AlertCircle className="w-4 h-4 shrink-0" />
                 {bannerError}
               </span>
               <button
                 type="button"
                 onClick={() => setBannerError(null)}
-                className="text-rose-300 hover:text-white ml-4 cursor-pointer"
+                className="text-crimson hover:underline ml-4 font-medium cursor-pointer"
               >
                 关闭
               </button>
@@ -661,12 +710,12 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
           )}
 
           {!selectedTheme ? (
-            <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 py-24 text-center space-y-3">
-              <Layers className="w-8 h-8 text-indigo-400 mx-auto" />
-              <div className="text-sm font-semibold text-slate-200">
+            <div className="rounded-xl bg-surface shadow-card py-20 text-center space-y-2.5">
+              <Layers className="w-7 h-7 text-brand mx-auto" />
+              <div className="text-sm font-semibold text-ink">
                 请选择或创建一个{market === 'CN' ? ' A 股' : '美股'}细分主题
               </div>
-              <p className="text-xs text-slate-400 max-w-md mx-auto">
+              <p className="text-xs text-ink-secondary max-w-md mx-auto leading-relaxed">
                 {market === 'CN'
                   ? '沉淀每个 A 股题材的核心正宗标的、股性与历史辨识度，盘中一键直达东方财富看盘。'
                   : '归类美股细分赛道，复盘时点击「推送到长桥」即可一键覆盖写入【动态复盘】分组。'}
@@ -675,47 +724,37 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
           ) : (
             <>
               {/* Theme Header */}
-              <section className="rounded-xl border border-slate-800/80 bg-slate-900/70 p-4 flex flex-wrap items-center justify-between gap-4">
+              <section className="rounded-xl bg-surface px-5 py-4 shadow-card flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <span
-                      className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
-                        selectedTheme.market === 'CN'
-                          ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
-                          : 'bg-sky-500/20 text-sky-300 border-sky-500/30'
-                      }`}
-                    >
-                      {selectedTheme.market === 'CN' ? 'A 股 CN' : '美股 US'}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-subtle text-ink-secondary">
+                      {selectedTheme.market === 'CN' ? 'A股 CN' : '美股 US'}
                     </span>
-                    <h2 className="text-base font-bold text-slate-100">{selectedTheme.name}</h2>
-                    <span className="text-xs text-slate-400 tabular-nums">
+                    <h2 className="text-base font-semibold text-ink">{selectedTheme.name}</h2>
+                    <span className="text-xs font-mono tabular-nums text-ink-muted">
                       ({selectedTheme.stock_count} 只标的)
                     </span>
                     {selectedTheme.is_archived && (
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                      <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-subtle text-ink-muted">
                         已归档
                       </span>
                     )}
                   </div>
                   {selectedTheme.description && (
-                    <p className="text-xs text-slate-400">{selectedTheme.description}</p>
+                    <p className="text-xs text-ink-secondary">{selectedTheme.description}</p>
                   )}
                 </div>
 
                 {selectedTheme.market === 'US' && (
-                  <div className="flex items-center gap-3 flex-wrap">
+                  <div className="flex items-center gap-2.5 flex-wrap">
                     {lbStatus && (
                       <span
                         title={lbStatus.message}
-                        className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border ${
-                          lbStatus.configured
-                            ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
-                            : 'bg-amber-950/30 border-amber-500/30 text-amber-300'
-                        }`}
+                        className="inline-flex items-center gap-1.5 text-[11px] px-3 py-1 rounded-full bg-subtle text-ink-secondary"
                       >
                         <span
                           className={`w-1.5 h-1.5 rounded-full ${
-                            lbStatus.configured ? 'bg-emerald-400' : 'bg-amber-400'
+                            lbStatus.configured ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
                           }`}
                         />
                         {lbStatus.configured ? '长桥已就绪 · 目标组【动态复盘】' : '长桥未就绪'}
@@ -726,7 +765,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       type="button"
                       disabled={pushingLb || (lbStatus !== null && !lbStatus.configured)}
                       onClick={handlePushLongbridge}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-900/30 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       {pushingLb ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -742,27 +781,27 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
               {/* Longbridge Push Result Banner */}
               {pushResult && (
                 <div
-                  className={`rounded-xl border px-4 py-3 text-xs space-y-2 ${
+                  className={`rounded-xl px-4 py-3 text-xs space-y-2 shadow-card ${
                     pushResult.failed_count === 0
-                      ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                      ? 'bg-emerald-bg text-ink'
                       : pushResult.success_count > 0
-                        ? 'border-amber-500/40 bg-amber-950/30 text-amber-200'
-                        : 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+                        ? 'bg-ochre-bg text-ink'
+                        : 'bg-crimson-bg text-crimson'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 font-semibold">
                       {pushResult.failed_count === 0 ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <CheckCircle2 className="w-4 h-4 text-emerald shrink-0" />
                       ) : (
-                        <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                        <ShieldAlert className="w-4 h-4 text-ochre shrink-0" />
                       )}
                       <span>{pushResult.message}</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setPushResult(null)}
-                      className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                      className="p-0.5 text-ink-muted hover:text-ink cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -770,13 +809,13 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
 
                   {pushResult.succeeded_symbols.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] opacity-80">
+                      <span className="text-[11px] text-ink-secondary">
                         成功 ({pushResult.success_count})：
                       </span>
                       {pushResult.succeeded_symbols.map((sym) => (
                         <span
                           key={sym}
-                          className="px-2 py-0.5 rounded bg-slate-900/80 border border-slate-700 font-mono text-[11px]"
+                          className="px-2 py-0.5 rounded-md bg-surface font-mono text-[11px] text-ink"
                         >
                           {sym}
                         </span>
@@ -786,14 +825,14 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
 
                   {pushResult.failed_symbols.length > 0 && (
                     <div className="space-y-1">
-                      <span className="text-[11px] text-rose-300 font-semibold">
+                      <span className="text-[11px] text-crimson font-semibold">
                         失败代码 ({pushResult.failed_count})：
                       </span>
                       <div className="flex flex-wrap gap-2">
                         {pushResult.failed_symbols.map((f) => (
                           <span
                             key={f.symbol}
-                            className="px-2 py-0.5 rounded bg-rose-950/60 border border-rose-500/40 text-[11px] font-mono text-rose-200"
+                            className="px-2 py-0.5 rounded-md bg-surface text-[11px] font-mono text-crimson"
                           >
                             {f.symbol} ({f.reason})
                           </span>
@@ -805,17 +844,17 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
               )}
 
               {/* 3-Second Quick-Add Bar */}
-              <section className="rounded-xl border border-slate-800/80 bg-slate-900/70 p-4 space-y-3">
+              <section className="rounded-xl bg-surface p-4 shadow-card space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                    <Plus className="w-3.5 h-3.5 text-indigo-400" />
-                    3 秒极速入库（自动调用现有行情接口校验代码并补全名称）
+                  <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
+                    <Plus className="w-3.5 h-3.5 text-brand" />
+                    3 秒极速入库（自动校验代码并补全名称）
                   </span>
                   {selectedTheme.market === 'US' && (
                     <button
                       type="button"
                       onClick={() => setShowUsExtraTags((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-indigo-300 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-brand cursor-pointer"
                     >
                       <Tag className="w-3 h-3" />
                       {showUsExtraTags ? '收起基因标签' : '补充基因标签（可选）'}
@@ -823,7 +862,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                   )}
                 </div>
 
-                <form onSubmit={handleAddStock} className="flex flex-wrap items-center gap-2.5">
+                <form onSubmit={handleAddStock} className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
@@ -839,13 +878,13 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                           ? '输入代码如 600519 / 300750'
                           : '输入代码如 NVDA / BRK.B'
                       }
-                      className="w-48 rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 placeholder:font-sans focus:border-indigo-500 focus:outline-none"
+                      className="h-8 w-48 rounded-lg bg-surface border border-control px-3 text-xs font-mono text-ink placeholder:text-ink-muted placeholder:font-sans focus:border-brand focus:outline-none"
                     />
                     <button
                       type="button"
                       disabled={lookingUp || !symbolInput.trim()}
                       onClick={() => handleLookupSymbol(symbolInput)}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-40 cursor-pointer"
+                      className="h-8 px-3 rounded-lg bg-surface hover:bg-row-hover border border-control text-[11px] font-medium text-ink-secondary hover:text-ink disabled:opacity-40 cursor-pointer"
                     >
                       {lookingUp ? '校验中...' : '校验'}
                     </button>
@@ -856,7 +895,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       <select
                         value={addRelevance}
                         onChange={(e) => setAddRelevance(e.target.value as RelevanceType | '')}
-                        className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                        className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                       >
                         <option value="">相关度（可选）</option>
                         {RELEVANCE_OPTIONS.map((opt) => (
@@ -869,7 +908,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       <select
                         value={addCharacter}
                         onChange={(e) => setAddCharacter(e.target.value as CharacterType | '')}
-                        className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                        className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                       >
                         <option value="">股性（可选）</option>
                         {CHARACTER_OPTIONS.map((opt) => (
@@ -882,7 +921,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       <select
                         value={addRecognition}
                         onChange={(e) => setAddRecognition(e.target.value as RecognitionType | '')}
-                        className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                        className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                       >
                         <option value="">辨识度（可选）</option>
                         {RECOGNITION_OPTIONS.map((opt) => (
@@ -904,13 +943,13 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                         ? '一句话实锤（如：供货核心模组占营收40%）'
                         : '一句话逻辑备注（可选）'
                     }
-                    className="flex-1 min-w-[220px] rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="h-8 flex-1 min-w-[220px] rounded-lg bg-surface border border-control px-3 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
                   />
 
                   <button
                     type="submit"
                     disabled={addingStock || !symbolInput.trim()}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-40 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white disabled:opacity-40 cursor-pointer"
                   >
                     {addingStock ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -925,16 +964,18 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                 {(lookupResult || lookupError) && (
                   <div className="text-xs">
                     {lookupResult ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-950/40 border border-emerald-500/30 text-emerald-300">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-bg text-emerald">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                         校验通过：
                         <strong className="font-mono">{lookupResult.symbol}</strong>
-                        <span>{lookupResult.name}</span>
-                        <span className="text-[11px] opacity-75">（数据源：{lookupResult.source}）</span>
+                        <span className="text-ink">{lookupResult.name}</span>
+                        <span className="text-[11px] text-ink-secondary">
+                          （数据源：{lookupResult.source}）
+                        </span>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-950/40 border border-rose-500/30 text-rose-300">
-                        <AlertCircle className="w-3.5 h-3.5 text-rose-400" />
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-crimson-bg text-crimson">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                         {lookupError}
                       </span>
                     )}
@@ -943,17 +984,17 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
               </section>
 
               {/* Filter & Stocks Table */}
-              <section className="rounded-xl border border-slate-800/80 bg-slate-900/70 overflow-hidden">
-                <div className="p-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2.5">
+              <section className="rounded-xl bg-surface shadow-card overflow-hidden">
+                <div className="px-4 py-3.5 border-b border-hairline flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         placeholder="搜索代码、名称或逻辑..."
                         value={searchFilter}
                         onChange={(e) => setSearchFilter(e.target.value)}
-                        className="pl-8 pr-3 py-1.5 w-56 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                        className="h-8 pl-8 pr-3 w-52 rounded-lg bg-surface border border-control text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
                       />
                     </div>
 
@@ -964,7 +1005,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                           onChange={(e) =>
                             setRelevanceFilter(e.target.value as RelevanceType | '')
                           }
-                          className="rounded-lg bg-slate-950 border border-slate-700/80 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                          className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                         >
                           <option value="">全部相关度</option>
                           {RELEVANCE_OPTIONS.map((opt) => (
@@ -979,7 +1020,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                           onChange={(e) =>
                             setCharacterFilter(e.target.value as CharacterType | '')
                           }
-                          className="rounded-lg bg-slate-950 border border-slate-700/80 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                          className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                         >
                           <option value="">全部股性</option>
                           {CHARACTER_OPTIONS.map((opt) => (
@@ -994,7 +1035,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                           onChange={(e) =>
                             setRecognitionFilter(e.target.value as RecognitionType | '')
                           }
-                          className="rounded-lg bg-slate-950 border border-slate-700/80 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                          className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
                         >
                           <option value="">全部辨识度</option>
                           {RECOGNITION_OPTIONS.map((opt) => (
@@ -1015,44 +1056,44 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                           setCharacterFilter('');
                           setRecognitionFilter('');
                         }}
-                        className="px-2.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-slate-100 bg-slate-800/70 border border-slate-700 cursor-pointer"
+                        className="h-8 px-3 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink bg-subtle cursor-pointer"
                       >
                         重置筛选
                       </button>
                     )}
                   </div>
 
-                  <span className="text-xs text-slate-400 tabular-nums">
+                  <span className="text-xs font-mono tabular-nums text-ink-muted">
                     当前显示 {stocks.length} 只
                   </span>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto max-h-[62vh]">
                   <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-800/80 bg-slate-950/60 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
-                        <th className="py-2.5 px-3">#</th>
-                        <th className="py-2.5 px-3">代码 / 名称</th>
+                    <thead className="sticky top-0 z-10 bg-[#F9FAFB]">
+                      <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
+                        <th className="py-3 px-3.5">#</th>
+                        <th className="py-3 px-3.5">代码 / 名称</th>
                         {selectedTheme.market === 'CN' && (
                           <>
-                            <th className="py-2.5 px-3">相关度（纯度）</th>
-                            <th className="py-2.5 px-3">股性（弹性）</th>
-                            <th className="py-2.5 px-3">历史辨识度</th>
+                            <th className="py-3 px-3.5">相关度（纯度）</th>
+                            <th className="py-3 px-3.5">股性（弹性）</th>
+                            <th className="py-3 px-3.5">历史辨识度</th>
                           </>
                         )}
-                        <th className="py-2.5 px-3 min-w-[240px]">
+                        <th className="py-3 px-3.5 min-w-[240px]">
                           {selectedTheme.market === 'CN' ? '一句话实锤' : '一句话逻辑'}
                         </th>
-                        <th className="py-2.5 px-3 whitespace-nowrap">更新时间</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">操作</th>
+                        <th className="py-3 px-3.5 whitespace-nowrap">更新时间</th>
+                        <th className="py-3 px-3.5 text-right whitespace-nowrap">操作</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60 text-xs">
+                    <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
                       {loadingStocks ? (
                         <tr>
                           <td
                             colSpan={selectedTheme.market === 'CN' ? 8 : 5}
-                            className="py-12 text-center text-slate-500"
+                            className="py-12 text-center text-ink-muted"
                           >
                             <Loader2 className="w-5 h-5 animate-spin inline mr-2" />
                             正在加载标的列表...
@@ -1062,7 +1103,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                         <tr>
                           <td
                             colSpan={selectedTheme.market === 'CN' ? 8 : 5}
-                            className="py-12 text-center text-slate-500"
+                            className="py-12 text-center text-ink-muted"
                           >
                             {hasActiveFilters
                               ? '没有符合当前筛选条件的标的'
@@ -1080,17 +1121,17 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                           return (
                             <tr
                               key={row.id}
-                              className="hover:bg-slate-800/40 transition-colors align-middle"
+                              className="hover:bg-row-hover transition-colors align-middle"
                             >
-                              <td className="py-2.5 px-3 tabular-nums text-slate-500">
+                              <td className="py-3 px-3.5 font-mono tabular-nums text-ink-muted">
                                 {idx + 1}
                               </td>
 
-                              <td className="py-2.5 px-3">
-                                <div className="font-mono font-semibold text-slate-100">
+                              <td className="py-3 px-3.5">
+                                <div className="font-mono font-semibold text-ink leading-tight">
                                   {row.symbol}
                                 </div>
-                                <div className="text-[11px] text-slate-300 mt-0.5">
+                                <div className="text-[11px] text-ink-secondary mt-0.5 leading-tight">
                                   {row.name}
                                 </div>
                                 {row.other_themes.length > 0 && (
@@ -1101,7 +1142,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                         type="button"
                                         title={`切换至主题「${ot.name}」`}
                                         onClick={() => setSelectedThemeId(ot.id)}
-                                        className="px-1.5 py-0.2 rounded bg-slate-800 hover:bg-indigo-500/25 text-[10px] text-slate-400 hover:text-indigo-200 border border-slate-700 cursor-pointer"
+                                        className="px-2 py-0.5 rounded-full bg-subtle hover:bg-brand-tint text-[10px] text-ink-secondary hover:text-brand cursor-pointer"
                                       >
                                         +{ot.name}
                                       </button>
@@ -1112,7 +1153,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
 
                               {selectedTheme.market === 'CN' && (
                                 <>
-                                  <td className="py-2.5 px-3">
+                                  <td className="py-3 px-3.5">
                                     <select
                                       value={row.relevance || ''}
                                       onChange={(e) =>
@@ -1121,10 +1162,10 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                             (e.target.value as RelevanceType) || null,
                                         })
                                       }
-                                      className={`rounded-md border px-2 py-1 text-[11px] font-medium focus:outline-none cursor-pointer ${
+                                      className={`rounded-full px-2.5 py-1 text-[11px] focus:outline-none cursor-pointer ${
                                         row.relevance
                                           ? RELEVANCE_STYLE[row.relevance]
-                                          : 'bg-slate-950 border-slate-700 text-slate-400'
+                                          : 'bg-subtle text-ink-muted'
                                       }`}
                                     >
                                       <option value="">未标注</option>
@@ -1136,7 +1177,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                     </select>
                                   </td>
 
-                                  <td className="py-2.5 px-3">
+                                  <td className="py-3 px-3.5">
                                     <select
                                       value={row.character || ''}
                                       onChange={(e) =>
@@ -1145,10 +1186,10 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                             (e.target.value as CharacterType) || null,
                                         })
                                       }
-                                      className={`rounded-md border px-2 py-1 text-[11px] font-medium focus:outline-none cursor-pointer ${
+                                      className={`rounded-full px-2.5 py-1 text-[11px] focus:outline-none cursor-pointer ${
                                         row.character
                                           ? CHARACTER_STYLE[row.character]
-                                          : 'bg-slate-950 border-slate-700 text-slate-400'
+                                          : 'bg-subtle text-ink-muted'
                                       }`}
                                     >
                                       <option value="">未标注</option>
@@ -1160,7 +1201,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                     </select>
                                   </td>
 
-                                  <td className="py-2.5 px-3">
+                                  <td className="py-3 px-3.5">
                                     <select
                                       value={row.recognition || ''}
                                       onChange={(e) =>
@@ -1169,10 +1210,10 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                             (e.target.value as RecognitionType) || null,
                                         })
                                       }
-                                      className={`rounded-md border px-2 py-1 text-[11px] font-medium focus:outline-none cursor-pointer ${
+                                      className={`rounded-full px-2.5 py-1 text-[11px] focus:outline-none cursor-pointer ${
                                         row.recognition
                                           ? RECOGNITION_STYLE[row.recognition]
-                                          : 'bg-slate-950 border-slate-700 text-slate-400'
+                                          : 'bg-subtle text-ink-muted'
                                       }`}
                                     >
                                       <option value="">未标注</option>
@@ -1186,7 +1227,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                 </>
                               )}
 
-                              <td className="py-2.5 px-3 space-y-1.5">
+                              <td className="py-3 px-3.5 space-y-1.5">
                                 <input
                                   type="text"
                                   maxLength={200}
@@ -1214,11 +1255,11 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                       e.currentTarget.blur();
                                     }
                                   }}
-                                  className="w-full rounded-md bg-slate-950/70 border border-slate-800 hover:border-slate-700 focus:border-indigo-500 px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none"
+                                  className="w-full h-8 rounded-lg bg-transparent border border-transparent hover:border-control focus:bg-surface focus:border-brand px-2.5 text-xs text-ink placeholder:text-ink-muted focus:outline-none transition-colors"
                                 />
 
                                 {selectedTheme.market === 'US' && (hasUsTags || usExpanded) && (
-                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5 px-1">
                                     <select
                                       value={row.relevance || ''}
                                       onChange={(e) =>
@@ -1227,7 +1268,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                             (e.target.value as RelevanceType) || null,
                                         })
                                       }
-                                      className="rounded bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300"
+                                      className="rounded-lg bg-surface border border-control px-2 py-0.5 text-[10px] text-ink-secondary cursor-pointer"
                                     >
                                       <option value="">相关度</option>
                                       {RELEVANCE_OPTIONS.map((opt) => (
@@ -1244,7 +1285,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                             (e.target.value as CharacterType) || null,
                                         })
                                       }
-                                      className="rounded bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300"
+                                      className="rounded-lg bg-surface border border-control px-2 py-0.5 text-[10px] text-ink-secondary cursor-pointer"
                                     >
                                       <option value="">股性</option>
                                       {CHARACTER_OPTIONS.map((opt) => (
@@ -1261,7 +1302,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                             (e.target.value as RecognitionType) || null,
                                         })
                                       }
-                                      className="rounded bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300"
+                                      className="rounded-lg bg-surface border border-control px-2 py-0.5 text-[10px] text-ink-secondary cursor-pointer"
                                     >
                                       <option value="">辨识度</option>
                                       {RECOGNITION_OPTIONS.map((opt) => (
@@ -1274,18 +1315,18 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                 )}
                               </td>
 
-                              <td className="py-2.5 px-3 text-[11px] tabular-nums text-slate-400 whitespace-nowrap">
+                              <td className="py-3 px-3.5 font-mono text-[11px] tabular-nums text-ink-muted whitespace-nowrap">
                                 {formatDateTime(row.updated_at)}
                               </td>
 
-                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <td className="py-3 px-3.5 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1.5">
                                   {selectedTheme.market === 'CN' && row.eastmoney_url && (
                                     <a
                                       href={row.eastmoney_url}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-indigo-500/30 text-[11px] text-indigo-300 border border-slate-700/80 transition-colors"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-brand-tint text-[11px] font-medium text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors"
                                     >
                                       东财K线
                                       <ExternalLink className="w-3 h-3" />
@@ -1302,7 +1343,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                           [row.id]: !prev[row.id],
                                         }))
                                       }
-                                      className="p-1.5 rounded-md text-slate-400 hover:text-indigo-300 hover:bg-slate-800 cursor-pointer"
+                                      className="p-1.5 rounded-lg text-ink-muted hover:text-brand hover:bg-subtle cursor-pointer"
                                     >
                                       <Tag className="w-3.5 h-3.5" />
                                     </button>
@@ -1312,7 +1353,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                     type="button"
                                     title="从当前主题移出"
                                     onClick={() => handleRemoveStock(row.id)}
-                                    className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800 cursor-pointer"
+                                    className="p-1.5 rounded-lg text-ink-muted hover:text-crimson hover:bg-subtle cursor-pointer"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>

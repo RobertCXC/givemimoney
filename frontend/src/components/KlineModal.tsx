@@ -2,6 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createChart, ColorType, LineStyle } from 'lightweight-charts';
 import { AlertCircle, Loader2, X } from 'lucide-react';
 import { api } from '../api/client';
+import {
+  KLINE_MA_CONFIG,
+  PATTERN_BADGE_CLASSES,
+  UI_TOKENS,
+} from '../styles/tokens';
 import type { ColorScheme, KlineResponse, MarketType, StockRow } from '../types/screener';
 
 interface KlineModalProps {
@@ -10,16 +15,6 @@ interface KlineModalProps {
   colorScheme: ColorScheme;
   onClose: () => void;
 }
-
-const MA_CONFIG: { key: string; label: string; color: string; defaultOn: boolean }[] = [
-  { key: 'ma5', label: 'MA5', color: '#f8fafc', defaultOn: true },
-  { key: 'ma10', label: 'MA10', color: '#facc15', defaultOn: true },
-  { key: 'ma20', label: 'MA20', color: '#f472b6', defaultOn: true },
-  { key: 'ma30', label: 'MA30', color: '#38bdf8', defaultOn: false },
-  { key: 'ma50', label: 'MA50', color: '#a78bfa', defaultOn: true },
-  { key: 'ma150', label: 'MA150', color: '#fb923c', defaultOn: true },
-  { key: 'ma200', label: 'MA200', color: '#22d3ee', defaultOn: true },
-];
 
 export const KlineModal: React.FC<KlineModalProps> = ({
   market,
@@ -33,7 +28,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [enabledMa, setEnabledMa] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(MA_CONFIG.map((m) => [m.key, m.defaultOn])),
+    Object.fromEntries(KLINE_MA_CONFIG.map((m) => [m.key, m.defaultOn])),
   );
 
   useEffect(() => {
@@ -68,21 +63,26 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   useEffect(() => {
     if (!data || !chartContainerRef.current) return;
 
-    const upHex = colorScheme === 'cn' ? '#f43f5e' : '#10b981';
-    const downHex = colorScheme === 'cn' ? '#10b981' : '#f43f5e';
+    const upHex = colorScheme === 'cn' ? UI_TOKENS.crimson : UI_TOKENS.emerald;
+    const downHex = colorScheme === 'cn' ? UI_TOKENS.emerald : UI_TOKENS.crimson;
 
     const chart = createChart(chartContainerRef.current, {
       layout: {
-        background: { type: ColorType.Solid, color: '#020617' },
-        textColor: '#94a3b8',
+        background: { type: ColorType.Solid, color: UI_TOKENS.surface },
+        textColor: UI_TOKENS.inkSecondary,
+        fontFamily: UI_TOKENS.fontMono,
       },
       grid: {
-        vertLines: { color: '#1e293b' },
-        horzLines: { color: '#1e293b' },
+        vertLines: { color: '#F4F4F5' },
+        horzLines: { color: '#F4F4F5' },
       },
-      crosshair: { mode: 0 },
-      rightPriceScale: { borderColor: '#334155' },
-      timeScale: { borderColor: '#334155', timeVisible: false },
+      crosshair: {
+        mode: 0,
+        vertLine: { color: '#A1A1AA', labelBackgroundColor: UI_TOKENS.brand },
+        horzLine: { color: '#A1A1AA', labelBackgroundColor: UI_TOKENS.brand },
+      },
+      rightPriceScale: { borderColor: UI_TOKENS.hairline },
+      timeScale: { borderColor: UI_TOKENS.hairline, timeVisible: false },
       width: chartContainerRef.current.clientWidth,
       height: 440,
     });
@@ -111,7 +111,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     if (stopPrice) {
       candleSeries.createPriceLine({
         price: stopPrice,
-        color: '#f43f5e',
+        color: UI_TOKENS.crimson,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
@@ -119,7 +119,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
       });
     }
 
-    // Volume histogram overlay at bottom
+    // Volume histogram overlay at bottom (soft opacity on pure white)
     const volSeries = chart.addHistogramSeries({
       priceFormat: { type: 'volume' },
       priceScaleId: '',
@@ -131,12 +131,12 @@ export const KlineModal: React.FC<KlineModalProps> = ({
       data.candles.map((c) => ({
         time: c.time,
         value: c.volume,
-        color: c.close >= c.open ? `${upHex}55` : `${downHex}55`,
+        color: c.close >= c.open ? `${upHex}40` : `${downHex}40`,
       })),
     );
 
     // Moving average lines
-    for (const cfg of MA_CONFIG) {
+    for (const cfg of KLINE_MA_CONFIG) {
       if (!enabledMa[cfg.key]) continue;
       const pts = data.ma[cfg.key];
       if (!pts || pts.length === 0) continue;
@@ -169,86 +169,118 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     };
   }, [data, enabledMa, colorScheme, stock.stop_loss_7pct]);
 
+  const chg = Number(stock.change_pct ?? 0);
+  const upText = colorScheme === 'cn' ? 'text-crimson' : 'text-emerald';
+  const downText = colorScheme === 'cn' ? 'text-emerald' : 'text-crimson';
+  const chgClass = chg > 0 ? upText : chg < 0 ? downText : 'text-ink-secondary';
+  const badgeClass =
+    PATTERN_BADGE_CLASSES[stock.pattern_tag] || 'bg-subtle text-ink-secondary';
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-zinc-900/30 flex items-center justify-center p-4"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${symbol} ${stock.name} K线详情`}
     >
       <div
-        className="w-full max-w-5xl rounded-2xl border border-slate-700/80 bg-slate-900 shadow-2xl overflow-hidden"
+        className="w-full max-w-5xl rounded-xl bg-surface shadow-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-4">
+        <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 flex-wrap">
-            <span className="font-mono text-lg font-bold text-slate-100">{symbol}</span>
-            <span className="text-sm font-medium text-slate-300">{stock.name}</span>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-              {stock.pattern_tag}
-            </span>
+            <span className="font-mono text-base font-bold text-ink">{symbol}</span>
+            <span className="text-sm font-medium text-ink-secondary">{stock.name}</span>
+            {stock.pattern_tag && (
+              <span
+                className={`inline-flex items-center text-[11px] font-medium px-2.5 py-0.5 rounded-full ${badgeClass}`}
+              >
+                {stock.pattern_tag}
+              </span>
+            )}
             {data && (
-              <span className="text-[11px] text-slate-500">数据源：{data.source}</span>
+              <span className="text-[11px] text-ink-muted">数据源：{data.source}</span>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+            aria-label="关闭 K 线弹窗"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Metrics strip */}
-        <div className="px-5 py-2.5 bg-slate-950/60 border-b border-slate-800/80 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs tabular-nums">
+        <div className="px-5 py-2.5 bg-canvas/70 border-b border-hairline flex flex-wrap items-center gap-x-6 gap-y-1 text-xs font-mono tabular-nums text-ink-secondary">
           <span>
-            收盘：<strong className="text-slate-100">{stock.close}</strong>
+            <span className="font-sans text-ink-muted">收盘：</span>
+            <strong className="text-ink font-semibold">
+              {typeof stock.close === 'number' ? stock.close.toFixed(2) : stock.close}
+            </strong>
           </span>
           <span>
-            涨跌：<strong className="text-slate-100">{stock.change_pct}%</strong>
+            <span className="font-sans text-ink-muted">涨跌：</span>
+            <strong className={`font-semibold ${chgClass}`}>
+              {chg > 0 ? `+${chg.toFixed(2)}%` : `${chg.toFixed(2)}%`}
+            </strong>
           </span>
           {typeof stock.rs_score === 'number' && (
             <span>
-              RS评分：<strong className="text-amber-300">{stock.rs_score}</strong>
+              <span className="font-sans text-ink-muted">RS评分：</span>
+              <strong className="text-ink font-semibold">{stock.rs_score.toFixed(1)}</strong>
             </span>
           )}
           {typeof stock.aligned_days === 'number' && (
             <span>
-              均线齐头：<strong className="text-cyan-300">{stock.aligned_days}日</strong>
+              <span className="font-sans text-ink-muted">均线齐头：</span>
+              <strong className="text-ink font-semibold">{stock.aligned_days}日</strong>
             </span>
           )}
           {typeof stock.pct_from_52w_high === 'number' && (
             <span>
-              距52周高：<strong className="text-slate-200">{stock.pct_from_52w_high}%</strong>
+              <span className="font-sans text-ink-muted">距52周高：</span>
+              <strong className="text-ink font-semibold">
+                {stock.pct_from_52w_high.toFixed(1)}%
+              </strong>
             </span>
           )}
           {typeof stock.vol_contraction_ratio === 'number' && (
             <span>
-              VCP收敛比：<strong className="text-indigo-300">{stock.vol_contraction_ratio}</strong>
+              <span className="font-sans text-ink-muted">VCP收敛比：</span>
+              <strong className="text-brand font-semibold">{stock.vol_contraction_ratio}</strong>
             </span>
           )}
           <span>
-            7%止损：<strong className="text-rose-400">{stock.stop_loss_7pct}</strong>
+            <span className="font-sans text-ink-muted">7%止损：</span>
+            <strong className="text-crimson font-semibold">
+              {typeof stock.stop_loss_7pct === 'number'
+                ? stock.stop_loss_7pct.toFixed(2)
+                : stock.stop_loss_7pct}
+            </strong>
           </span>
         </div>
 
         {/* MA toggles */}
-        <div className="px-5 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-slate-400 mr-1">均线叠加：</span>
-          {MA_CONFIG.map((m) => (
+        <div className="px-5 py-2.5 border-b border-hairline flex flex-wrap items-center gap-1.5 bg-surface">
+          <span className="text-[11px] font-medium text-ink-muted mr-1">均线叠加：</span>
+          {KLINE_MA_CONFIG.map((m) => (
             <button
               key={m.key}
               type="button"
               onClick={() => setEnabledMa((prev) => ({ ...prev, [m.key]: !prev[m.key] }))}
-              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-mono border transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors cursor-pointer ${
                 enabledMa[m.key]
-                  ? 'bg-slate-800 text-slate-100 border-slate-600'
-                  : 'bg-slate-950 text-slate-500 border-slate-800'
+                  ? 'bg-subtle text-ink border-control font-medium'
+                  : 'bg-surface text-ink-muted border-hairline hover:text-ink-secondary'
               }`}
             >
               <span
                 className="w-2 h-2 rounded-full"
-                style={{ backgroundColor: enabledMa[m.key] ? m.color : '#475569' }}
+                style={{ backgroundColor: enabledMa[m.key] ? m.color : '#CBD5E1' }}
               />
               {m.label}
             </button>
@@ -256,15 +288,15 @@ export const KlineModal: React.FC<KlineModalProps> = ({
         </div>
 
         {/* Chart Area */}
-        <div className="p-4 bg-slate-950">
+        <div className="p-4 bg-surface">
           {loading ? (
-            <div className="h-[440px] flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
-              <Loader2 className="w-6 h-6 animate-spin text-indigo-400" />
+            <div className="h-[440px] flex flex-col items-center justify-center gap-2 text-ink-secondary text-xs">
+              <Loader2 className="w-5 h-5 animate-spin text-brand" />
               正在拉取历史日线并计算多周期均线...
             </div>
           ) : error ? (
-            <div className="h-[440px] flex flex-col items-center justify-center gap-2 text-rose-300 text-xs px-6 text-center">
-              <AlertCircle className="w-6 h-6 text-rose-400" />
+            <div className="h-[440px] flex flex-col items-center justify-center gap-2 text-crimson text-xs px-6 text-center">
+              <AlertCircle className="w-5 h-5" />
               {error}
             </div>
           ) : (
