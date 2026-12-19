@@ -176,6 +176,7 @@ class ThemeRefItem(BaseModel):
 
 class ThemeStockCreateRequest(BaseModel):
     symbol: str = Field(..., min_length=1, max_length=24)
+    sub_theme: str = Field(default="", max_length=60)
     relevance: RelevanceType | None = None
     character: CharacterType | None = None
     recognition: RecognitionType | None = None
@@ -185,6 +186,7 @@ class ThemeStockCreateRequest(BaseModel):
 class ThemeStockBatchItem(BaseModel):
     symbol: str = Field(..., min_length=1, max_length=24)
     name: str = Field(..., min_length=1, max_length=100)
+    sub_theme: str = Field(default="", max_length=60)
     relevance: RelevanceType | None = None
     character: CharacterType | None = None
     recognition: RecognitionType | None = None
@@ -196,6 +198,7 @@ class ThemeStockBatchCreateRequest(BaseModel):
 
 
 class ThemeStockUpdateRequest(BaseModel):
+    sub_theme: str | None = Field(default=None, max_length=60)
     relevance: RelevanceType | None = None
     character: CharacterType | None = None
     recognition: RecognitionType | None = None
@@ -208,6 +211,7 @@ class ThemeStockItem(BaseModel):
     symbol: str
     name: str
     market: ThemeMarketType
+    sub_theme: str = ""
     relevance: RelevanceType | None = None
     character: CharacterType | None = None
     recognition: RecognitionType | None = None
@@ -238,3 +242,57 @@ class ThemePushLongbridgeResponse(BaseModel):
     succeeded_symbols: list[str]
     failed_symbols: list[LongbridgeFailedSymbol]
     message: str
+
+
+class ThemeImportRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=200000)
+    market: ThemeMarketType
+    format: Literal["auto", "json", "text"] = "auto"
+    on_duplicate: Literal["skip", "update"] = "skip"
+    dry_run: bool = True
+
+
+class ThemeImportStockError(BaseModel):
+    symbol: str
+    reason: str
+
+
+class ThemeImportStockReport(BaseModel):
+    symbol: str
+    name: str
+    status: Literal["add", "update", "skip"]
+    sub_theme: str = ""
+    relevance: RelevanceType | None = None
+    character: CharacterType | None = None
+    recognition: RecognitionType | None = None
+    core_logic: str = ""
+
+
+class ThemeImportThemeReport(BaseModel):
+    theme_id: int | None = None
+    name: str
+    description: str = ""
+    action: Literal["create", "merge"]
+    added_count: int
+    updated_count: int
+    skipped_count: int
+    error_count: int
+    stocks: list[ThemeImportStockReport] = Field(default_factory=list)
+    errors: list[ThemeImportStockError] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ThemeImportResponse(BaseModel):
+    detected_format: Literal["json", "text"]
+    dry_run: bool
+    market: ThemeMarketType
+    on_duplicate: Literal["skip", "update"]
+    created_themes: int
+    merged_themes: int
+    added_stocks: int
+    updated_stocks: int
+    skipped_stocks: int
+    error_count: int
+    last_theme_id: int | None = None
+    warnings: list[str] = Field(default_factory=list)
+    themes: list[ThemeImportThemeReport] = Field(default_factory=list)

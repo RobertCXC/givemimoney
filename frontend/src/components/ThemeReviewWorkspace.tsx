@@ -8,6 +8,7 @@ import {
   FolderPlus,
   Layers,
   Loader2,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -15,11 +16,15 @@ import {
   Search,
   Send,
   ShieldAlert,
+  Table2,
   Tag,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { ThemeImportModal } from './ThemeImportModal';
+import { ThemeMindMap } from './ThemeMindMap';
 import {
   CHARACTER_OPTIONS,
   RECOGNITION_OPTIONS,
@@ -97,6 +102,8 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   const [editThemeName, setEditThemeName] = useState('');
   const [editThemeDesc, setEditThemeDesc] = useState('');
   const [confirmDeleteThemeId, setConfirmDeleteThemeId] = useState<number | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [viewMode, setViewMode] = useState<'table' | 'mindmap'>('table');
 
   // Theme stocks & filters
   const [stocks, setStocks] = useState<ThemeStockItem[]>([]);
@@ -115,12 +122,14 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   const [addRelevance, setAddRelevance] = useState<RelevanceType | ''>('');
   const [addCharacter, setAddCharacter] = useState<CharacterType | ''>('');
   const [addRecognition, setAddRecognition] = useState<RecognitionType | ''>('');
+  const [addSubTheme, setAddSubTheme] = useState('');
   const [addLogic, setAddLogic] = useState('');
   const [showUsExtraTags, setShowUsExtraTags] = useState(false);
   const [addingStock, setAddingStock] = useState(false);
 
-  // Inline logic edits keyed by link id
+  // Inline logic & sub-theme edits keyed by link id
   const [logicDrafts, setLogicDrafts] = useState<Record<number, string>>({});
+  const [subThemeDrafts, setSubThemeDrafts] = useState<Record<number, string>>({});
   const [expandedUsRowTags, setExpandedUsRowTags] = useState<Record<number, boolean>>({});
 
   // Longbridge status & direct push
@@ -171,6 +180,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     setAddRelevance('');
     setAddCharacter('');
     setAddRecognition('');
+    setAddSubTheme('');
     setAddLogic('');
     setShowUsExtraTags(false);
     setSearchFilter('');
@@ -205,6 +215,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
       });
       setStocks(rows);
       setLogicDrafts(Object.fromEntries(rows.map((r) => [r.id, r.core_logic || ''])));
+      setSubThemeDrafts(Object.fromEntries(rows.map((r) => [r.id, r.sub_theme || ''])));
     } catch (err: unknown) {
       setBannerError(err instanceof Error ? err.message : '加载主题标的失败');
     } finally {
@@ -320,6 +331,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     try {
       await api.addThemeStock(selectedThemeId, {
         symbol: symbolInput.trim(),
+        sub_theme: addSubTheme.trim(),
         relevance: addRelevance || null,
         character: addCharacter || null,
         recognition: addRecognition || null,
@@ -328,6 +340,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
       lookupSeqRef.current += 1;
       setSymbolInput('');
       setLookupResult(null);
+      setAddSubTheme('');
       setAddRelevance('');
       setAddCharacter('');
       setAddRecognition('');
@@ -344,6 +357,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   const handleUpdateStockField = async (
     linkId: number,
     patch: {
+      sub_theme?: string;
       relevance?: RelevanceType | null;
       character?: CharacterType | null;
       recognition?: RecognitionType | null;
@@ -356,6 +370,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
       const updated = await api.updateThemeStock(selectedThemeId, linkId, patch);
       setStocks((prev) => prev.map((row) => (row.id === linkId ? updated : row)));
       setLogicDrafts((prev) => ({ ...prev, [linkId]: updated.core_logic || '' }));
+      setSubThemeDrafts((prev) => ({ ...prev, [linkId]: updated.sub_theme || '' }));
     } catch (err: unknown) {
       setBannerError(err instanceof Error ? err.message : '更新标的信息失败');
     }
@@ -390,6 +405,10 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   const hasActiveFilters = Boolean(
     searchFilter.trim() || relevanceFilter || characterFilter || recognitionFilter,
   );
+
+  const subThemeOptions = Array.from(
+    new Set(stocks.map((s) => (s.sub_theme || '').trim()).filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b, 'zh-CN'));
 
   return (
     <div className="flex-1 flex overflow-hidden">
@@ -461,6 +480,15 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
             >
               <FolderPlus className="w-3.5 h-3.5" />
               新建{market === 'CN' ? ' A 股' : '美股'}主题
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowImportModal(true)}
+              className="w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              标准格式导入（AI）
             </button>
 
             {showCreateForm && (
@@ -935,6 +963,21 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
 
                   <input
                     type="text"
+                    maxLength={60}
+                    list="sub-theme-datalist"
+                    value={addSubTheme}
+                    onChange={(e) => setAddSubTheme(e.target.value)}
+                    placeholder="细分方向（可选，如：电解质）"
+                    className="h-8 w-44 rounded-lg bg-surface border border-control px-3 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                  />
+                  <datalist id="sub-theme-datalist">
+                    {subThemeOptions.map((opt) => (
+                      <option key={opt} value={opt} />
+                    ))}
+                  </datalist>
+
+                  <input
+                    type="text"
                     maxLength={200}
                     value={addLogic}
                     onChange={(e) => setAddLogic(e.target.value)}
@@ -1063,17 +1106,65 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                     )}
                   </div>
 
-                  <span className="text-xs font-mono tabular-nums text-ink-muted">
-                    当前显示 {stocks.length} 只
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-xs font-mono tabular-nums text-ink-muted">
+                      当前显示 {stocks.length} 只
+                    </span>
+                    <div
+                      className="inline-flex rounded-lg bg-subtle p-0.5"
+                      role="group"
+                      aria-label="切换展示视图"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('table')}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] transition-all cursor-pointer ${
+                          viewMode === 'table'
+                            ? 'bg-surface text-ink font-semibold shadow-xs'
+                            : 'text-ink-secondary hover:text-ink font-medium'
+                        }`}
+                      >
+                        <Table2 className="w-3.5 h-3.5" />
+                        表格
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('mindmap')}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] transition-all cursor-pointer ${
+                          viewMode === 'mindmap'
+                            ? 'bg-surface text-ink font-semibold shadow-xs'
+                            : 'text-ink-secondary hover:text-ink font-medium'
+                        }`}
+                      >
+                        <Network className="w-3.5 h-3.5" />
+                        思维导图
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
+                {viewMode === 'mindmap' ? (
+                  loadingStocks ? (
+                    <div className="py-16 text-center text-xs text-ink-muted">
+                      <Loader2 className="w-5 h-5 animate-spin inline mr-2" />
+                      正在加载标的列表...
+                    </div>
+                  ) : (
+                    <ThemeMindMap
+                      theme={selectedTheme}
+                      stocks={stocks}
+                      onRemoveStock={handleRemoveStock}
+                      onSelectOtherTheme={(otherId) => setSelectedThemeId(otherId)}
+                    />
+                  )
+                ) : (
                 <div className="overflow-x-auto max-h-[62vh]">
                   <table className="w-full text-left border-collapse">
                     <thead className="sticky top-0 z-10 bg-[#F9FAFB]">
                       <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
                         <th className="py-3 px-3.5">#</th>
                         <th className="py-3 px-3.5">代码 / 名称</th>
+                        <th className="py-3 px-3.5 whitespace-nowrap">细分方向</th>
                         {selectedTheme.market === 'CN' && (
                           <>
                             <th className="py-3 px-3.5">相关度（纯度）</th>
@@ -1092,7 +1183,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       {loadingStocks ? (
                         <tr>
                           <td
-                            colSpan={selectedTheme.market === 'CN' ? 8 : 5}
+                            colSpan={selectedTheme.market === 'CN' ? 9 : 6}
                             className="py-12 text-center text-ink-muted"
                           >
                             <Loader2 className="w-5 h-5 animate-spin inline mr-2" />
@@ -1102,7 +1193,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       ) : stocks.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={selectedTheme.market === 'CN' ? 8 : 5}
+                            colSpan={selectedTheme.market === 'CN' ? 9 : 6}
                             className="py-12 text-center text-ink-muted"
                           >
                             {hasActiveFilters
@@ -1113,6 +1204,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       ) : (
                         stocks.map((row, idx) => {
                           const logicDraft = logicDrafts[row.id] ?? row.core_logic ?? '';
+                          const subThemeDraft = subThemeDrafts[row.id] ?? row.sub_theme ?? '';
                           const usExpanded = Boolean(expandedUsRowTags[row.id]);
                           const hasUsTags = Boolean(
                             row.relevance || row.character || row.recognition,
@@ -1149,6 +1241,35 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                     ))}
                                   </div>
                                 )}
+                              </td>
+
+                              <td className="py-3 px-3.5">
+                                <input
+                                  type="text"
+                                  maxLength={60}
+                                  list="sub-theme-datalist"
+                                  value={subThemeDraft}
+                                  placeholder="可选..."
+                                  onChange={(e) =>
+                                    setSubThemeDrafts((prev) => ({
+                                      ...prev,
+                                      [row.id]: e.target.value,
+                                    }))
+                                  }
+                                  onBlur={() => {
+                                    if (subThemeDraft.trim() !== (row.sub_theme || '').trim()) {
+                                      handleUpdateStockField(row.id, {
+                                        sub_theme: subThemeDraft.trim(),
+                                      });
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  className="w-32 h-7 rounded-lg bg-transparent border border-transparent hover:border-control focus:bg-surface focus:border-brand px-2 text-xs text-ink placeholder:text-ink-muted focus:outline-none transition-colors"
+                                />
                               </td>
 
                               {selectedTheme.market === 'CN' && (
@@ -1366,11 +1487,30 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                     </tbody>
                   </table>
                 </div>
+                )}
               </section>
             </>
           )}
         </div>
       </main>
+
+      {showImportModal && (
+        <ThemeImportModal
+          initialMarket={market}
+          onClose={() => setShowImportModal(false)}
+          onImported={async (importedMarket, targetThemeId) => {
+            if (importedMarket !== market) {
+              setMarket(importedMarket);
+              if (targetThemeId) setSelectedThemeId(targetThemeId);
+            } else {
+              await loadThemes(targetThemeId ?? undefined);
+              if (targetThemeId && targetThemeId === selectedThemeId) {
+                await loadStocks();
+              }
+            }
+          }}
+        />
+      )}
     </div>
   );
 };

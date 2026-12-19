@@ -31,6 +31,8 @@ from backend.schemas import (
     StockLookupResponse,
     TaskStatusResponse,
     ThemeCreateRequest,
+    ThemeImportRequest,
+    ThemeImportResponse,
     ThemeMarketType,
     ThemePushLongbridgeResponse,
     ThemeResponse,
@@ -48,6 +50,7 @@ from backend.services.longbridge_service import (
     sync_run_to_longbridge,
 )
 from backend.services.quote_lookup_service import lookup_stock, normalize_symbol
+from backend.services.theme_import_service import parse_and_validate_themes
 from backend.task_manager import TaskManager
 
 
@@ -272,6 +275,29 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
             status = 409 if "已存在" in msg else 400
             raise HTTPException(status_code=status, detail=msg) from exc
 
+    @app.post("/api/themes/import", response_model=ThemeImportResponse)
+    def import_themes_endpoint(req: ThemeImportRequest) -> dict[str, object]:
+        try:
+            detected_fmt, parsed_themes, global_warnings = parse_and_validate_themes(
+                raw_content=req.content,
+                target_market=req.market,
+                requested_format=req.format,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        report = db.import_themes(
+            themes_payload=parsed_themes,
+            market=req.market,
+            on_duplicate=req.on_duplicate,
+            dry_run=req.dry_run,
+        )
+        return {
+            "detected_format": detected_fmt,
+            "warnings": global_warnings,
+            **report,
+        }
+
     @app.patch("/api/themes/{theme_id}", response_model=ThemeResponse)
     def update_theme_endpoint(theme_id: int, req: ThemeUpdateRequest) -> dict[str, object]:
         try:
@@ -328,6 +354,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
                 symbol=str(stock_info["symbol"]),
                 name=str(stock_info["name"]),
                 market=str(theme["market"]),
+                sub_theme=req.sub_theme,
                 relevance=req.relevance,
                 character=req.character,
                 recognition=req.recognition,
@@ -363,6 +390,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
                         "symbol": norm["symbol"],
                         "name": item.name.strip() or norm["symbol"],
                         "market": market,
+                        "sub_theme": item.sub_theme,
                         "relevance": item.relevance,
                         "character": item.character,
                         "recognition": item.recognition,
@@ -385,6 +413,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
         updated = db.update_stock_theme(
             theme_id=theme_id,
             link_id=link_id,
+            sub_theme=req.sub_theme if "sub_theme" in fields else UNSET,
             relevance=req.relevance if "relevance" in fields else UNSET,
             character=req.character if "character" in fields else UNSET,
             recognition=req.recognition if "recognition" in fields else UNSET,

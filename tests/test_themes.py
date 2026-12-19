@@ -365,3 +365,152 @@ def test_push_us_theme_to_longbridge_direct_and_partial_fallback(tmp_path: Path,
     assert d2["failed_count"] == 1
     assert d2["failed_symbols"][0]["symbol"] == "BAD.US"
     assert set(state["groups"][0]["securities"]) == {"IONQ.US", "RGTI.US"}
+
+
+def test_theme_import_json_preview_merge_and_validation(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "import_json.db", seed_csv=False)
+    client = TestClient(app)
+
+    fenced_json = """```json
+{
+  "version": "1.0",
+  "market": "CN",
+  "themes": [
+    {
+      "name": "固态电池",
+      "description": "半固态与全固态核心链",
+      "stocks": [
+        {
+          "symbol": "sz300750",
+          "name": "宁德时代",
+          "sub_theme": "硫化物电解质",
+          "relevance": "核心正宗",
+          "character": "趋势中军",
+          "recognition": "核心前排",
+          "core_logic": "硫化物中试线领先"
+        },
+        {
+          "symbol": "600519",
+          "name": "贵州茅台",
+          "relevance": "胡编标签",
+          "core_logic": "测试非标枚举降级"
+        },
+        {
+          "symbol": "600519.SZ",
+          "name": "错误后缀"
+        }
+      ]
+    }
+  ]
+}
+```"""
+
+    # 1. Dry-run preview must not create DB records
+    preview = client.post(
+        "/api/themes/import",
+        json={"content": fenced_json, "market": "CN", "format": "auto", "dry_run": True},
+    )
+    assert preview.status_code == 200
+    pdata = preview.json()
+    assert pdata["detected_format"] == "json"
+    assert pdata["dry_run"] is True
+    assert pdata["created_themes"] == 1
+    assert pdata["added_stocks"] == 2
+    assert pdata["error_count"] == 1
+    assert len(pdata["themes"][0]["warnings"]) == 1
+    assert client.get("/api/themes?market=CN").json() == []
+
+    # 2. Commit import
+    commit = client.post(
+        "/api/themes/import",
+        json={"content": fenced_json, "market": "CN", "format": "auto", "dry_run": False},
+    )
+    assert commit.status_code == 200
+    cdata = commit.json()
+    assert cdata["dry_run"] is False
+    assert cdata["created_themes"] == 1
+    assert cdata["added_stocks"] == 2
+    theme_id = cdata["last_theme_id"]
+    assert theme_id is not None
+
+    stocks = client.get(f"/api/themes/{theme_id}/stocks").json()
+    by_sym = {s["symbol"]: s for s in stocks}
+    assert set(by_sym.keys()) == {"300750.SZ", "600519.SH"}
+    assert by_sym["300750.SZ"]["relevance"] == "核心正宗"
+    assert by_sym["300750.SZ"]["sub_theme"] == "硫化物电解质"
+    assert by_sym["600519.SH"]["relevance"] is None
+    assert by_sym["600519.SH"]["sub_theme"] == ""
+
+    # Search by sub_theme
+    sub_hits = client.get(f"/api/themes/{theme_id}/stocks?search=硫化物").json()
+    assert [s["symbol"] for s in sub_hits] == ["300750.SZ"]
+
+    # 3. Duplicate skip policy
+    skip_res = client.post(
+        "/api/themes/import",
+        json={
+            "content": '{"name":"固态电池","stocks":[{"symbol":"300750","name":"宁德时代","core_logic":"新逻辑"}]}',
+            "market": "CN",
+            "on_duplicate": "skip",
+            "dry_run": False,
+        },
+    ).json()
+    assert skip_res["merged_themes"] == 1
+    assert skip_res["skipped_stocks"] == 1
+    assert skip_res["updated_stocks"] == 0
+
+    # 4. Duplicate update policy
+    upd_res = client.post(
+        "/api/themes/import",
+        json={
+            "content": '{"name":"固态电池","stocks":[{"symbol":"300750","name":"宁德时代","core_logic":"更新后的实锤逻辑"}]}',
+            "market": "CN",
+            "on_duplicate": "update",
+            "dry_run": False,
+        },
+    ).json()
+    assert upd_res["updated_stocks"] == 1
+    refreshed = client.get(f"/api/themes/{theme_id}/stocks?search=300750").json()
+    assert refreshed[0]["core_logic"] == "更新后的实锤逻辑"
+    assert refreshed[0]["relevance"] == "核心正宗"
+
+
+def test_theme_import_text_format_and_errors(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "import_text.db", seed_csv=False)
+    client = TestClient(app)
+
+    us_text = """
+【量子计算】Quantum hardware leaders
+> 离子阱路线
+IONQ | IonQ | 离子阱路线领先
+> 超导路线
+BRK-B | Berkshire | 价值对比观察
+"""
+    res_us = client.post(
+        "/api/themes/import",
+        json={"content": us_text, "market": "US", "format": "text", "dry_run": False},
+    )
+    assert res_us.status_code == 200
+    d_us = res_us.json()
+    assert d_us["detected_format"] == "text"
+    assert d_us["created_themes"] == 1
+    assert d_us["added_stocks"] == 2
+    us_stocks = client.get(f"/api/themes/{d_us['last_theme_id']}/stocks").json()
+    us_by_sym = {s["symbol"]: s for s in us_stocks}
+    assert set(us_by_sym.keys()) == {"IONQ.US", "BRK.B.US"}
+    assert us_by_sym["IONQ.US"]["sub_theme"] == "离子阱路线"
+    assert us_by_sym["BRK.B.US"]["sub_theme"] == "超导路线"
+
+    # Missing header line -> 400
+    bad_text = client.post(
+        "/api/themes/import",
+        json={"content": "600519 | 贵州茅台", "market": "CN", "format": "text", "dry_run": True},
+    )
+    assert bad_text.status_code == 400
+
+    # Broken JSON -> 400
+    bad_json = client.post(
+        "/api/themes/import",
+        json={"content": "{invalid json", "market": "CN", "format": "json", "dry_run": True},
+    )
+    assert bad_json.status_code == 400

@@ -12,6 +12,9 @@ import type {
   StockLookupResponse,
   TaskStatus,
   Theme,
+  ThemeImportDuplicatePolicy,
+  ThemeImportFormat,
+  ThemeImportResponse,
   ThemeMarketType,
   ThemePushLongbridgeResponse,
   ThemeStockBatchCreateResponse,
@@ -173,6 +176,7 @@ export const api = {
     themeId: number,
     payload: {
       symbol: string;
+      sub_theme?: string;
       relevance?: RelevanceType | null;
       character?: CharacterType | null;
       recognition?: RecognitionType | null;
@@ -194,6 +198,7 @@ export const api = {
     themeId: number,
     linkId: number,
     payload: {
+      sub_theme?: string;
       relevance?: RelevanceType | null;
       character?: CharacterType | null;
       recognition?: RecognitionType | null;
@@ -213,5 +218,17 @@ export const api = {
   pushThemeToLongbridge: (themeId: number) =>
     apiFetch<ThemePushLongbridgeResponse>(`/api/themes/${themeId}/push-longbridge`, {
       method: 'POST',
+    }),
+
+  importThemes: (payload: {
+    content: string;
+    market: ThemeMarketType;
+    format?: ThemeImportFormat;
+    on_duplicate?: ThemeImportDuplicatePolicy;
+    dry_run: boolean;
+  }) =>
+    apiFetch<ThemeImportResponse>('/api/themes/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 };

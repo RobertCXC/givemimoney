@@ -103,6 +103,7 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     symbol TEXT NOT NULL,
                     theme_id INTEGER NOT NULL,
+                    sub_theme TEXT NOT NULL DEFAULT '',
                     relevance TEXT,
                     character TEXT,
                     recognition TEXT,
@@ -117,6 +118,15 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_stock_themes_symbol ON stock_themes(symbol);
                 """
             )
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(stock_themes)").fetchall()
+            }
+            if "sub_theme" not in cols:
+                conn.execute(
+                    "ALTER TABLE stock_themes ADD COLUMN sub_theme TEXT NOT NULL DEFAULT ''"
+                )
+                conn.commit()
 
     def create_run(
         self,
@@ -375,6 +385,7 @@ class Database:
             "symbol": symbol,
             "name": row["name"],
             "market": market,
+            "sub_theme": (row["sub_theme"] or "") if "sub_theme" in row.keys() else "",
             "relevance": row["relevance"],
             "character": row["character"],
             "recognition": row["recognition"],
@@ -590,9 +601,9 @@ class Database:
         if search and search.strip():
             kw = f"%{search.strip().lower()}%"
             conditions.append(
-                "(LOWER(st.symbol) LIKE ? OR LOWER(s.name) LIKE ? OR LOWER(st.core_logic) LIKE ?)"
+                "(LOWER(st.symbol) LIKE ? OR LOWER(s.name) LIKE ? OR LOWER(st.sub_theme) LIKE ? OR LOWER(st.core_logic) LIKE ?)"
             )
-            params.extend([kw, kw, kw])
+            params.extend([kw, kw, kw, kw])
 
         query = f"""
             SELECT st.*, s.name, s.market
@@ -616,12 +627,14 @@ class Database:
         symbol: str,
         name: str,
         market: str,
+        sub_theme: str = "",
         relevance: str | None = None,
         character: str | None = None,
         recognition: str | None = None,
         core_logic: str = "",
     ) -> dict[str, Any]:
         now = _now_iso()
+        clean_sub_theme = sub_theme.strip()
         clean_logic = core_logic.strip()
         with self._lock, self._connect() as conn:
             theme_row = conn.execute(
@@ -647,10 +660,10 @@ class Database:
                 cur = conn.execute(
                     """
                     INSERT INTO stock_themes (
-                        symbol, theme_id, relevance, character, recognition, core_logic, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (symbol, theme_id, relevance, character, recognition, clean_logic, now),
+                    (symbol, theme_id, clean_sub_theme, relevance, character, recognition, clean_logic, now),
                 )
             except sqlite3.IntegrityError as exc:
                 raise FileExistsError(f"标的 {symbol} 已存在于该主题中") from exc
@@ -708,12 +721,13 @@ class Database:
                 cur = conn.execute(
                     """
                     INSERT INTO stock_themes (
-                        symbol, theme_id, relevance, character, recognition, core_logic, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         symbol,
                         theme_id,
+                        str(item.get("sub_theme") or "").strip(),
                         item.get("relevance"),
                         item.get("character"),
                         item.get("recognition"),
@@ -743,6 +757,7 @@ class Database:
         self,
         theme_id: int,
         link_id: int,
+        sub_theme: Any = UNSET,
         relevance: Any = UNSET,
         character: Any = UNSET,
         recognition: Any = UNSET,
@@ -758,6 +773,9 @@ class Database:
 
             sets: list[str] = []
             params: list[Any] = []
+            if sub_theme is not UNSET:
+                sets.append("sub_theme = ?")
+                params.append(str(sub_theme or "").strip())
             if relevance is not UNSET:
                 sets.append("relevance = ?")
                 params.append(relevance)
@@ -809,3 +827,199 @@ class Database:
             conn.execute("UPDATE themes SET updated_at = ? WHERE id = ?", (_now_iso(), theme_id))
             conn.commit()
             return True
+
+    def import_themes(
+        self,
+        themes_payload: list[dict[str, Any]],
+        market: str,
+        on_duplicate: str = "skip",
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Preview or transactionally import standardized themes and stock links."""
+        now = _now_iso()
+        theme_reports: list[dict[str, Any]] = []
+        created_themes = 0
+        merged_themes = 0
+        added_stocks = 0
+        updated_stocks = 0
+        skipped_stocks = 0
+        error_count = 0
+        last_theme_id: int | None = None
+
+        with self._lock, self._connect() as conn:
+            for t in themes_payload:
+                theme_name = str(t["name"]).strip()
+                theme_desc = str(t.get("description") or "").strip()
+                stocks = t.get("stocks") or []
+                row_errors = list(t.get("errors") or [])
+                warnings = list(t.get("warnings") or [])
+                error_count += len(row_errors)
+
+                existing_theme = conn.execute(
+                    "SELECT id, description, is_archived FROM themes WHERE name = ? AND market = ?",
+                    (theme_name, market),
+                ).fetchone()
+
+                if existing_theme is not None:
+                    theme_id = int(existing_theme["id"])
+                    action = "merge"
+                    merged_themes += 1
+                    existing_links = {
+                        str(r["symbol"]): int(r["id"])
+                        for r in conn.execute(
+                            "SELECT id, symbol FROM stock_themes WHERE theme_id = ?",
+                            (theme_id,),
+                        ).fetchall()
+                    }
+                    if not dry_run:
+                        if theme_desc and not str(existing_theme["description"] or "").strip():
+                            conn.execute(
+                                "UPDATE themes SET description = ?, updated_at = ? WHERE id = ?",
+                                (theme_desc, now, theme_id),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE themes SET updated_at = ? WHERE id = ?",
+                                (now, theme_id),
+                            )
+                else:
+                    action = "create"
+                    created_themes += 1
+                    existing_links = {}
+                    if not dry_run:
+                        cur = conn.execute(
+                            """
+                            INSERT INTO themes (name, market, description, is_archived, created_at, updated_at)
+                            VALUES (?, ?, ?, 0, ?, ?)
+                            """,
+                            (theme_name, market, theme_desc, now, now),
+                        )
+                        theme_id = int(cur.lastrowid)
+                    else:
+                        theme_id = None
+
+                if theme_id is not None:
+                    last_theme_id = theme_id
+
+                t_added = 0
+                t_updated = 0
+                t_skipped = 0
+                stock_reports: list[dict[str, Any]] = []
+
+                for s in stocks:
+                    symbol = str(s["symbol"])
+                    name = str(s["name"]).strip() or symbol
+                    sub_theme = str(s.get("sub_theme") or "").strip()
+                    rel = s.get("relevance")
+                    char = s.get("character")
+                    rec = s.get("recognition")
+                    logic = str(s.get("core_logic") or "").strip()
+
+                    if symbol in existing_links:
+                        link_id = existing_links[symbol]
+                        if on_duplicate == "update":
+                            t_updated += 1
+                            updated_stocks += 1
+                            s_status = "update"
+                            if not dry_run:
+                                conn.execute(
+                                    """
+                                    INSERT INTO stocks (symbol, name, market, created_at)
+                                    VALUES (?, ?, ?, ?)
+                                    ON CONFLICT(symbol) DO UPDATE SET name = excluded.name
+                                    """,
+                                    (symbol, name, market, now),
+                                )
+                                sets: list[str] = ["updated_at = ?"]
+                                params: list[Any] = [now]
+                                if sub_theme:
+                                    sets.append("sub_theme = ?")
+                                    params.append(sub_theme)
+                                if rel is not None:
+                                    sets.append("relevance = ?")
+                                    params.append(rel)
+                                if char is not None:
+                                    sets.append("character = ?")
+                                    params.append(char)
+                                if rec is not None:
+                                    sets.append("recognition = ?")
+                                    params.append(rec)
+                                if logic:
+                                    sets.append("core_logic = ?")
+                                    params.append(logic)
+                                params.append(link_id)
+                                conn.execute(
+                                    f"UPDATE stock_themes SET {', '.join(sets)} WHERE id = ?",
+                                    params,
+                                )
+                        else:
+                            t_skipped += 1
+                            skipped_stocks += 1
+                            s_status = "skip"
+                    else:
+                        t_added += 1
+                        added_stocks += 1
+                        s_status = "add"
+                        if not dry_run and theme_id is not None:
+                            conn.execute(
+                                """
+                                INSERT INTO stocks (symbol, name, market, created_at)
+                                VALUES (?, ?, ?, ?)
+                                ON CONFLICT(symbol) DO UPDATE SET name = excluded.name
+                                """,
+                                (symbol, name, market, now),
+                            )
+                            conn.execute(
+                                """
+                                INSERT INTO stock_themes (
+                                    symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (symbol, theme_id, sub_theme, rel, char, rec, logic, now),
+                            )
+
+                    stock_reports.append(
+                        {
+                            "symbol": symbol,
+                            "name": name,
+                            "status": s_status,
+                            "sub_theme": sub_theme,
+                            "relevance": rel,
+                            "character": char,
+                            "recognition": rec,
+                            "core_logic": logic,
+                        }
+                    )
+
+                theme_reports.append(
+                    {
+                        "theme_id": theme_id,
+                        "name": theme_name,
+                        "description": theme_desc,
+                        "action": action,
+                        "added_count": t_added,
+                        "updated_count": t_updated,
+                        "skipped_count": t_skipped,
+                        "error_count": len(row_errors),
+                        "stocks": stock_reports,
+                        "errors": row_errors,
+                        "warnings": warnings,
+                    }
+                )
+
+            if not dry_run:
+                conn.commit()
+
+        return {
+            "dry_run": dry_run,
+            "market": market,
+            "on_duplicate": on_duplicate,
+            "created_themes": created_themes,
+            "merged_themes": merged_themes,
+            "added_stocks": added_stocks,
+            "updated_stocks": updated_stocks,
+            "skipped_stocks": skipped_stocks,
+            "error_count": error_count,
+            "last_theme_id": last_theme_id,
+            "themes": theme_reports,
+        }
