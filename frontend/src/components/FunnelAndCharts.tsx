@@ -306,8 +306,8 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({ run }) => {
             <div className="lg:col-span-5 rounded-xl bg-surface px-4 py-3 shadow-card flex flex-col">
               <h3 className="text-xs font-semibold text-ink mb-1.5">命中形态标签分布</h3>
               {hasMultiPatterns ? (
-                <div className="relative w-full h-[132px]">
-                  <div ref={patternRef} className="w-full h-full" />
+                <div key="pattern-multi" className="relative w-full h-[132px]">
+                  <div key="pattern-chart-canvas" ref={patternRef} className="w-full h-full" />
                   <div
                     className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 text-center"
                     style={{ left: '32%', top: '50%' }}
@@ -319,7 +319,7 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({ run }) => {
                   </div>
                 </div>
               ) : singlePattern ? (
-                <div className="flex-1 flex items-center py-2">
+                <div key="pattern-single" className="flex-1 flex items-center py-2">
                   <div className="w-full rounded-lg bg-subtle/70 px-3.5 py-2.5 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-xs text-ink-secondary shrink-0">命中形态</span>
@@ -339,7 +339,7 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({ run }) => {
                   </div>
                 </div>
               ) : (
-                <div className="flex-1 flex items-center py-2">
+                <div key="pattern-empty" className="flex-1 flex items-center py-2">
                   <div className="w-full rounded-lg bg-subtle/70 px-3.5 py-2.5 text-xs text-ink-muted text-center">
                     暂无命中形态标签
                   </div>

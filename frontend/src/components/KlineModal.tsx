@@ -290,17 +290,23 @@ export const KlineModal: React.FC<KlineModalProps> = ({
         {/* Chart Area */}
         <div className="p-4 bg-surface">
           {loading ? (
-            <div className="h-[440px] flex flex-col items-center justify-center gap-2 text-ink-secondary text-xs">
+            <div
+              key="kline-loading"
+              className="h-[440px] flex flex-col items-center justify-center gap-2 text-ink-secondary text-xs"
+            >
               <Loader2 className="w-5 h-5 animate-spin text-brand" />
               正在拉取历史日线并计算多周期均线...
             </div>
           ) : error ? (
-            <div className="h-[440px] flex flex-col items-center justify-center gap-2 text-crimson text-xs px-6 text-center">
+            <div
+              key="kline-error"
+              className="h-[440px] flex flex-col items-center justify-center gap-2 text-crimson text-xs px-6 text-center"
+            >
               <AlertCircle className="w-5 h-5" />
               {error}
             </div>
           ) : (
-            <div ref={chartContainerRef} className="w-full h-[440px]" />
+            <div key="kline-chart" ref={chartContainerRef} className="w-full h-[440px]" />
           )}
         </div>
       </div>
