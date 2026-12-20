@@ -1,17 +1,30 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Eye, Loader2, Send, ShieldCheck, X } from 'lucide-react';
 import { api } from '../api/client';
-import type { LongbridgeStatus, LongbridgeSyncResponse, RunDetail } from '../types/screener';
+import type {
+  BatchDetail,
+  LongbridgeStatus,
+  LongbridgeSyncResponse,
+  RunDetail,
+} from '../types/screener';
 
 interface LongbridgeSyncModalProps {
-  run: RunDetail;
+  run?: RunDetail;
+  batch?: BatchDetail;
+  initialMinHits?: number;
   onClose: () => void;
 }
 
-export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({ run, onClose }) => {
+export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({
+  run,
+  batch,
+  initialMinHits = 1,
+  onClose,
+}) => {
   const [status, setStatus] = useState<LongbridgeStatus | null>(null);
   const [groupName, setGroupName] = useState('Livermore');
   const [topN, setTopN] = useState(30);
+  const [minHits, setMinHits] = useState(initialMinHits);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<LongbridgeSyncResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -39,7 +52,9 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({ run, o
     setResult(null);
     try {
       const res = await api.syncLongbridge({
-        run_id: run.id,
+        run_id: batch ? undefined : run?.id,
+        batch_id: batch?.id,
+        min_hits: batch ? minHits : undefined,
         group_name: groupName.trim() || 'Livermore',
         top_n: topN,
         dry_run: dryRun,
@@ -51,6 +66,8 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({ run, o
       setBusy(false);
     }
   };
+
+  const maxStrategies = batch ? Math.max(1, batch.strategies.length) : 1;
 
   return (
     <div
@@ -67,7 +84,11 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({ run, o
         <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-brand" />
-            <h2 className="text-sm font-semibold text-ink">同步至长桥（Longbridge）自选分组</h2>
+            <h2 className="text-sm font-semibold text-ink">
+              {batch
+                ? `同步批次 #${batch.id} 汇总标的至长桥自选分组`
+                : '同步至长桥（Longbridge）自选分组'}
+            </h2>
           </div>
           <button
             type="button"
@@ -102,7 +123,7 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({ run, o
           )}
 
           {/* Form */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className={`grid gap-3 ${batch ? 'grid-cols-3' : 'grid-cols-2'}`}>
             <label className="block">
               <span className="text-xs font-medium text-ink-secondary">目标自选分组名称</span>
               <input
@@ -125,6 +146,25 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({ run, o
                 className="mt-1 h-8 w-full rounded-lg bg-surface border border-control px-3 text-xs font-mono text-ink tabular-nums focus:border-brand focus:outline-none"
               />
             </label>
+            {batch && (
+              <label className="block">
+                <span className="text-xs font-medium text-ink-secondary">最低命中策略数</span>
+                <select
+                  value={minHits}
+                  onChange={(e) => setMinHits(Number(e.target.value) || 1)}
+                  className="mt-1 h-8 w-full rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
+                >
+                  <option value={1}>全部去重 (&gt;= 1)</option>
+                  {Array.from({ length: Math.max(0, maxStrategies - 1) }, (_, idx) => idx + 2).map(
+                    (n) => (
+                      <option key={n} value={n}>
+                        共振标的 (&gt;= {n} 策略)
+                      </option>
+                    ),
+                  )}
+                </select>
+              </label>
+            )}
           </div>
 
           <p className="text-[11px] text-ink-muted">
@@ -163,9 +203,7 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({ run, o
           </div>
 
           {error && (
-            <div className="rounded-lg bg-crimson-bg p-3 text-xs text-crimson">
-              {error}
-            </div>
+            <div className="rounded-lg bg-crimson-bg p-3 text-xs text-crimson">{error}</div>
           )}
 
           {result && (

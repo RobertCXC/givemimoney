@@ -1,5 +1,7 @@
 import type {
   AShareRunParams,
+  BatchDetail,
+  BatchSummary,
   CharacterType,
   KlineResponse,
   LongbridgeStatus,
@@ -10,6 +12,7 @@ import type {
   RunDetail,
   RunSummary,
   StockLookupResponse,
+  StrategyInfo,
   TaskStatus,
   Theme,
   ThemeImportDuplicatePolicy,
@@ -48,6 +51,11 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  listStrategies: (market?: MarketType) => {
+    const qs = market ? `?market=${encodeURIComponent(market)}` : '';
+    return apiFetch<StrategyInfo[]>(`/api/strategies${qs}`);
+  },
+
   getActiveTask: () => apiFetch<TaskStatus | null>('/api/tasks/active'),
 
   startRun: (
@@ -59,6 +67,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({
         market,
+        ashare_params: market === 'ashare' ? ashareParams : undefined,
+        us_params: market === 'us' ? usParams : undefined,
+      }),
+    }),
+
+  startBatchRun: (
+    market: MarketType,
+    strategies: string[],
+    ashareParams?: AShareRunParams,
+    usParams?: USRunParams,
+  ) =>
+    apiFetch<TaskStatus>('/api/batches', {
+      method: 'POST',
+      body: JSON.stringify({
+        market,
+        strategies,
         ashare_params: market === 'ashare' ? ashareParams : undefined,
         us_params: market === 'us' ? usParams : undefined,
       }),
@@ -78,16 +102,34 @@ export const api = {
   deleteRun: (runId: number) =>
     apiFetch<{ deleted: boolean }>(`/api/runs/${runId}`, { method: 'DELETE' }),
 
+  listBatches: (limit = 50, market?: MarketType) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (market) qs.set('market', market);
+    return apiFetch<BatchSummary[]>(`/api/batches?${qs.toString()}`);
+  },
+
+  getBatchDetail: (batchId: number) => apiFetch<BatchDetail>(`/api/batches/${batchId}`),
+
+  deleteBatch: (batchId: number) =>
+    apiFetch<{ deleted: boolean }>(`/api/batches/${batchId}`, { method: 'DELETE' }),
+
   getExportUrl: (runId: number, format: 'csv' | 'codes') =>
     `/api/runs/${runId}/export?format=${format}`,
 
-  getKline: (market: MarketType, symbol: string) =>
-    apiFetch<KlineResponse>(`/api/kline/${market}/${encodeURIComponent(symbol)}`),
+  getBatchExportUrl: (batchId: number, format: 'csv' | 'codes', minHits = 1) =>
+    `/api/batches/${batchId}/export?format=${format}&min_hits=${minHits}`,
+
+  getKline: (market: MarketType, symbol: string, interval: 'daily' | 'weekly' = 'daily') =>
+    apiFetch<KlineResponse>(
+      `/api/kline/${market}/${encodeURIComponent(symbol)}?interval=${interval}`,
+    ),
 
   getLongbridgeStatus: () => apiFetch<LongbridgeStatus>('/api/longbridge/status'),
 
   syncLongbridge: (payload: {
-    run_id: number;
+    run_id?: number;
+    batch_id?: number;
+    min_hits?: number;
     group_name: string;
     top_n: number;
     dry_run: boolean;

@@ -10,6 +10,8 @@ import sqlite3
 import threading
 from typing import Any
 
+from backend.strategies.registry import get_strategy
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "screener.db"
@@ -51,10 +53,25 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS run_batches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    market TEXT NOT NULL,
+                    strategies_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    params_json TEXT NOT NULL,
+                    data_source TEXT,
+                    total_unique_count INTEGER NOT NULL DEFAULT 0,
+                    resonance_count INTEGER NOT NULL DEFAULT 0,
+                    duration_sec REAL NOT NULL DEFAULT 0.0,
+                    error_message TEXT,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     market TEXT NOT NULL,
                     strategy TEXT NOT NULL,
+                    batch_id INTEGER,
                     status TEXT NOT NULL,
                     params_json TEXT NOT NULL,
                     stats_json TEXT NOT NULL DEFAULT '{}',
@@ -118,6 +135,15 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_stock_themes_symbol ON stock_themes(symbol);
                 """
             )
+            run_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(runs)").fetchall()
+            }
+            if "batch_id" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN batch_id INTEGER")
+                conn.commit()
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_batch_id ON runs(batch_id)")
+
             cols = {
                 str(r["name"])
                 for r in conn.execute("PRAGMA table_info(stock_themes)").fetchall()
@@ -127,6 +153,73 @@ class Database:
                     "ALTER TABLE stock_themes ADD COLUMN sub_theme TEXT NOT NULL DEFAULT ''"
                 )
                 conn.commit()
+
+    def _insert_run_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        market: str,
+        strategy: str,
+        params: dict[str, Any],
+        status: str = "completed",
+        stats: dict[str, Any] | None = None,
+        data_source: str | None = None,
+        duration_sec: float = 0.0,
+        results: list[dict[str, Any]] | None = None,
+        error_message: str | None = None,
+        created_at: str | None = None,
+        batch_id: int | None = None,
+    ) -> int:
+        ts = created_at or datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+        rows = results or []
+        cur = conn.execute(
+            """
+            INSERT INTO runs (
+                market, strategy, batch_id, status, params_json, stats_json,
+                data_source, result_count, duration_sec, error_message, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                market,
+                strategy,
+                batch_id,
+                status,
+                json.dumps(params, ensure_ascii=False),
+                json.dumps(stats or {}, ensure_ascii=False),
+                data_source,
+                len(rows),
+                round(duration_sec, 2),
+                error_message,
+                ts,
+            ),
+        )
+        run_id = int(cur.lastrowid)
+        if rows:
+            records = []
+            for idx, item in enumerate(rows, start=1):
+                sym = str(item.get("code") or item.get("symbol") or "")
+                records.append(
+                    (
+                        run_id,
+                        idx,
+                        sym,
+                        str(item.get("name") or ""),
+                        str(item.get("pattern_tag") or ""),
+                        item.get("close"),
+                        item.get("change_pct"),
+                        item.get("rs_score"),
+                        json.dumps(item, ensure_ascii=False),
+                    )
+                )
+            conn.executemany(
+                """
+                INSERT INTO run_results (
+                    run_id, rank, symbol, name, pattern_tag,
+                    close, change_pct, rs_score, row_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                records,
+            )
+        return run_id
 
     def create_run(
         self,
@@ -140,59 +233,288 @@ class Database:
         results: list[dict[str, Any]] | None = None,
         error_message: str | None = None,
         created_at: str | None = None,
+        batch_id: int | None = None,
     ) -> int:
-        ts = created_at or datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-        rows = results or []
+        with self._lock, self._connect() as conn:
+            run_id = self._insert_run_in_conn(
+                conn=conn,
+                market=market,
+                strategy=strategy,
+                params=params,
+                status=status,
+                stats=stats,
+                data_source=data_source,
+                duration_sec=duration_sec,
+                results=results,
+                error_message=error_message,
+                created_at=created_at,
+                batch_id=batch_id,
+            )
+            conn.commit()
+            return run_id
+
+    @staticmethod
+    def _compute_resonance_results(
+        run_details: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Aggregate unique stocks across strategies in a batch and highlight multi-strategy resonance."""
+        total_strategies = len(run_details)
+        merged_by_key: dict[str, dict[str, Any]] = {}
+
+        for run_detail in run_details:
+            sid = str(run_detail["strategy"])
+            spec = get_strategy(sid)
+            sname = spec.short_name if spec else sid
+            for rank_idx, row in enumerate(run_detail.get("results") or [], start=1):
+                raw_sym = str(row.get("code") or row.get("symbol") or "").strip()
+                if not raw_sym:
+                    continue
+                key = raw_sym.upper()
+                tag = str(row.get("pattern_tag") or "").strip()
+
+                existing = merged_by_key.get(key)
+                if existing is None:
+                    entry = dict(row)
+                    entry["matched_strategies"] = [sid]
+                    entry["matched_strategy_names"] = [sname]
+                    entry["match_count"] = 1
+                    entry["total_strategies"] = total_strategies
+                    entry["strategy_patterns"] = {sid: tag} if tag else {}
+                    entry["pattern_tags"] = [tag] if tag else []
+                    entry["pattern_tag"] = tag
+                    entry["best_rank"] = rank_idx
+                    merged_by_key[key] = entry
+                else:
+                    # Enrich missing metric fields (e.g. rs_score / aligned_days from Stage 2)
+                    for k, v in row.items():
+                        if k in (
+                            "matched_strategies",
+                            "matched_strategy_names",
+                            "match_count",
+                            "total_strategies",
+                            "strategy_patterns",
+                            "pattern_tags",
+                            "best_rank",
+                        ):
+                            continue
+                        if existing.get(k) is None and v is not None:
+                            existing[k] = v
+
+                    if sid not in existing["matched_strategies"]:
+                        existing["matched_strategies"].append(sid)
+                        existing["matched_strategy_names"].append(sname)
+                        existing["match_count"] = len(existing["matched_strategies"])
+                    if tag:
+                        existing["strategy_patterns"][sid] = tag
+                        if tag not in existing["pattern_tags"]:
+                            existing["pattern_tags"].append(tag)
+                        if not existing.get("pattern_tag"):
+                            existing["pattern_tag"] = tag
+                    existing["best_rank"] = min(int(existing["best_rank"]), rank_idx)
+
+        def _sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
+            rs = item.get("rs_score")
+            rs_num = float(rs) if isinstance(rs, (int, float)) else -1e9
+            rv = item.get("relative_volume_10d")
+            rv_num = float(rv) if isinstance(rv, (int, float)) else -1e9
+            return (
+                -int(item.get("match_count") or 0),
+                -rs_num,
+                -rv_num,
+                int(item.get("best_rank") or 999999),
+            )
+
+        merged_list = sorted(merged_by_key.values(), key=_sort_key)
+        resonance_count = sum(1 for item in merged_list if int(item.get("match_count") or 0) >= 2)
+        return merged_list, resonance_count
+
+    def create_batch(
+        self,
+        market: str,
+        strategies: list[str],
+        params: dict[str, Any],
+        run_payloads: list[dict[str, Any]],
+        status: str = "completed",
+        data_source: str | None = None,
+        duration_sec: float = 0.0,
+        error_message: str | None = None,
+        created_at: str | None = None,
+    ) -> tuple[int, list[int]]:
+        """Persist a multi-strategy batch and all its child runs atomically."""
+        ts = created_at or _now_iso()
+        merged_list, resonance_count = self._compute_resonance_results(run_payloads)
+        total_unique_count = len(merged_list)
+
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO runs (
-                    market, strategy, status, params_json, stats_json,
-                    data_source, result_count, duration_sec, error_message, created_at
+                INSERT INTO run_batches (
+                    market, strategies_json, status, params_json, data_source,
+                    total_unique_count, resonance_count, duration_sec, error_message, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     market,
-                    strategy,
+                    json.dumps(strategies, ensure_ascii=False),
                     status,
                     json.dumps(params, ensure_ascii=False),
-                    json.dumps(stats or {}, ensure_ascii=False),
                     data_source,
-                    len(rows),
+                    total_unique_count,
+                    resonance_count,
                     round(duration_sec, 2),
                     error_message,
                     ts,
                 ),
             )
-            run_id = int(cur.lastrowid)
-            if rows:
-                records = []
-                for idx, item in enumerate(rows, start=1):
-                    sym = str(item.get("code") or item.get("symbol") or "")
-                    records.append(
-                        (
-                            run_id,
-                            idx,
-                            sym,
-                            str(item.get("name") or ""),
-                            str(item.get("pattern_tag") or ""),
-                            item.get("close"),
-                            item.get("change_pct"),
-                            item.get("rs_score"),
-                            json.dumps(item, ensure_ascii=False),
-                        )
-                    )
-                conn.executemany(
-                    """
-                    INSERT INTO run_results (
-                        run_id, rank, symbol, name, pattern_tag,
-                        close, change_pct, rs_score, row_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    records,
+            batch_id = int(cur.lastrowid)
+            run_ids: list[int] = []
+            for payload in run_payloads:
+                rid = self._insert_run_in_conn(
+                    conn=conn,
+                    market=payload["market"],
+                    strategy=payload["strategy"],
+                    params=payload["params"],
+                    status=payload.get("status", "completed"),
+                    stats=payload.get("stats"),
+                    data_source=payload.get("data_source") or data_source,
+                    duration_sec=float(payload.get("duration_sec") or duration_sec),
+                    results=payload.get("results") or [],
+                    error_message=payload.get("error_message"),
+                    created_at=ts,
+                    batch_id=batch_id,
                 )
+                run_ids.append(rid)
             conn.commit()
-            return run_id
+            return batch_id, run_ids
+
+    def list_batches(self, limit: int = 50, market: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM run_batches"
+        params: list[Any] = []
+        if market:
+            query += " WHERE market = ?"
+            params.append(market)
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+
+        with self._lock, self._connect() as conn:
+            batch_rows = conn.execute(query, params).fetchall()
+            if not batch_rows:
+                return []
+            batch_ids = [int(r["id"]) for r in batch_rows]
+            placeholders = ",".join("?" for _ in batch_ids)
+            child_rows = conn.execute(
+                f"""
+                SELECT id, batch_id, strategy, status, result_count, duration_sec, error_message
+                FROM runs
+                WHERE batch_id IN ({placeholders})
+                ORDER BY id ASC
+                """,
+                batch_ids,
+            ).fetchall()
+
+        children_by_batch: dict[int, list[dict[str, Any]]] = {}
+        for cr in child_rows:
+            bid = int(cr["batch_id"])
+            children_by_batch.setdefault(bid, []).append(
+                {
+                    "id": int(cr["id"]),
+                    "strategy": cr["strategy"],
+                    "status": cr["status"],
+                    "result_count": int(cr["result_count"]),
+                    "duration_sec": float(cr["duration_sec"]),
+                    "error_message": cr["error_message"],
+                }
+            )
+
+        return [
+            self._row_to_batch_summary(r, children_by_batch.get(int(r["id"]), []))
+            for r in batch_rows
+        ]
+
+    def get_batch_detail(self, batch_id: int) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            batch_row = conn.execute(
+                "SELECT * FROM run_batches WHERE id = ?",
+                (batch_id,),
+            ).fetchone()
+            if batch_row is None:
+                return None
+            run_rows = conn.execute(
+                "SELECT * FROM runs WHERE batch_id = ? ORDER BY id ASC",
+                (batch_id,),
+            ).fetchall()
+            run_ids = [int(r["id"]) for r in run_rows]
+            results_by_run: dict[int, list[dict[str, Any]]] = {rid: [] for rid in run_ids}
+            if run_ids:
+                placeholders = ",".join("?" for _ in run_ids)
+                res_rows = conn.execute(
+                    f"""
+                    SELECT run_id, row_json
+                    FROM run_results
+                    WHERE run_id IN ({placeholders})
+                    ORDER BY run_id ASC, rank ASC
+                    """,
+                    run_ids,
+                ).fetchall()
+                for rr in res_rows:
+                    results_by_run[int(rr["run_id"])].append(json.loads(rr["row_json"]))
+
+        run_details: list[dict[str, Any]] = []
+        child_briefs: list[dict[str, Any]] = []
+        for rr in run_rows:
+            rid = int(rr["id"])
+            summary = self._row_to_summary(rr)
+            stats_blob = json.loads(rr["stats_json"] or "{}")
+            results = results_by_run.get(rid, [])
+            funnel_steps = stats_blob.get("funnel_steps") or []
+            pattern_counts = stats_blob.get("pattern_counts") or self._compute_pattern_counts(results)
+            raw_stats = {
+                k: v
+                for k, v in stats_blob.items()
+                if k not in ("funnel_steps", "pattern_counts")
+            }
+            run_details.append(
+                {
+                    **summary,
+                    "stats": raw_stats,
+                    "funnel_steps": funnel_steps,
+                    "pattern_counts": pattern_counts,
+                    "results": results,
+                }
+            )
+            child_briefs.append(
+                {
+                    "id": rid,
+                    "strategy": rr["strategy"],
+                    "status": rr["status"],
+                    "result_count": int(rr["result_count"]),
+                    "duration_sec": float(rr["duration_sec"]),
+                    "error_message": rr["error_message"],
+                }
+            )
+
+        resonance_results, resonance_count = self._compute_resonance_results(run_details)
+        summary_dict = self._row_to_batch_summary(batch_row, child_briefs)
+        summary_dict["total_unique_count"] = len(resonance_results)
+        summary_dict["resonance_count"] = resonance_count
+        return {
+            **summary_dict,
+            "run_details": run_details,
+            "resonance_results": resonance_results,
+        }
+
+    def delete_batch(self, batch_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM run_batches WHERE id = ?",
+                (batch_id,),
+            ).fetchone()
+            if existing is None:
+                return False
+            conn.execute("DELETE FROM runs WHERE batch_id = ?", (batch_id,))
+            conn.execute("DELETE FROM run_batches WHERE id = ?", (batch_id,))
+            conn.commit()
+            return True
 
     def list_runs(self, limit: int = 50, market: str | None = None) -> list[dict[str, Any]]:
         query = "SELECT * FROM runs"
@@ -239,9 +561,51 @@ class Database:
 
     def delete_run(self, run_id: int) -> bool:
         with self._lock, self._connect() as conn:
-            cur = conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+            row = conn.execute(
+                "SELECT id, batch_id FROM runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            batch_id = row["batch_id"]
+            conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+            if batch_id is not None:
+                siblings = conn.execute(
+                    "SELECT id, strategy FROM runs WHERE batch_id = ? ORDER BY id ASC",
+                    (batch_id,),
+                ).fetchall()
+                if not siblings:
+                    conn.execute("DELETE FROM run_batches WHERE id = ?", (batch_id,))
+                else:
+                    sibling_ids = [int(s["id"]) for s in siblings]
+                    placeholders = ",".join("?" for _ in sibling_ids)
+                    res_rows = conn.execute(
+                        f"SELECT run_id, row_json FROM run_results WHERE run_id IN ({placeholders}) ORDER BY run_id ASC, rank ASC",
+                        sibling_ids,
+                    ).fetchall()
+                    by_run: dict[int, list[dict[str, Any]]] = {sid: [] for sid in sibling_ids}
+                    for rr in res_rows:
+                        by_run[int(rr["run_id"])].append(json.loads(rr["row_json"]))
+                    pseudo_details = [
+                        {"strategy": s["strategy"], "results": by_run.get(int(s["id"]), [])}
+                        for s in siblings
+                    ]
+                    merged, resonance_cnt = self._compute_resonance_results(pseudo_details)
+                    conn.execute(
+                        """
+                        UPDATE run_batches
+                        SET strategies_json = ?, total_unique_count = ?, resonance_count = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            json.dumps([str(s["strategy"]) for s in siblings], ensure_ascii=False),
+                            len(merged),
+                            resonance_cnt,
+                            batch_id,
+                        ),
+                    )
             conn.commit()
-            return cur.rowcount > 0
+            return True
 
     def count_runs(self) -> int:
         with self._lock, self._connect() as conn:
@@ -344,10 +708,12 @@ class Database:
 
     @staticmethod
     def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
+        batch_id = row["batch_id"] if "batch_id" in row.keys() else None
         return {
             "id": int(row["id"]),
             "market": row["market"],
             "strategy": row["strategy"],
+            "batch_id": int(batch_id) if batch_id is not None else None,
             "status": row["status"],
             "params": json.loads(row["params_json"] or "{}"),
             "data_source": row["data_source"],
@@ -355,6 +721,26 @@ class Database:
             "duration_sec": float(row["duration_sec"]),
             "error_message": row["error_message"],
             "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _row_to_batch_summary(
+        row: sqlite3.Row,
+        runs: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "market": row["market"],
+            "strategies": json.loads(row["strategies_json"] or "[]"),
+            "status": row["status"],
+            "params": json.loads(row["params_json"] or "{}"),
+            "data_source": row["data_source"],
+            "total_unique_count": int(row["total_unique_count"]),
+            "resonance_count": int(row["resonance_count"]),
+            "duration_sec": float(row["duration_sec"]),
+            "error_message": row["error_message"],
+            "created_at": row["created_at"],
+            "runs": runs,
         }
 
     # --- Theme & Stock Pool Management ---

@@ -1,15 +1,26 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Play, SlidersHorizontal, Square } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Layers,
+  Play,
+  SlidersHorizontal,
+  Square,
+} from 'lucide-react';
 import type {
   AShareRunParams,
   MarketType,
-  StrategyType,
+  StrategyInfo,
   USRunParams,
 } from '../types/screener';
 
 interface ParameterPanelProps {
   market: MarketType;
   onMarketChange: (market: MarketType) => void;
+  strategies: StrategyInfo[];
+  selectedStrategies: string[];
+  onSelectedStrategiesChange: (next: string[]) => void;
   ashareParams: AShareRunParams;
   onAshareParamsChange: (next: AShareRunParams) => void;
   usParams: USRunParams;
@@ -22,6 +33,9 @@ interface ParameterPanelProps {
 export const ParameterPanel: React.FC<ParameterPanelProps> = ({
   market,
   onMarketChange,
+  strategies,
+  selectedStrategies,
+  onSelectedStrategiesChange,
   ashareParams,
   onAshareParamsChange,
   usParams,
@@ -32,19 +46,65 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
 }) => {
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const currentStrategy: StrategyType =
-    market === 'ashare' ? ashareParams.strategy : usParams.strategy;
+  const marketStrategies = useMemo(
+    () => strategies.filter((s) => s.markets.includes(market)),
+    [strategies, market],
+  );
 
-  const setStrategy = (strategy: StrategyType) => {
-    if (market === 'ashare') {
-      onAshareParamsChange({ ...ashareParams, strategy });
+  const selectedSet = useMemo(() => new Set(selectedStrategies), [selectedStrategies]);
+  const selectedStrategyObjs = useMemo(
+    () => marketStrategies.filter((s) => selectedSet.has(s.id)),
+    [marketStrategies, selectedSet],
+  );
+
+  const allSelected =
+    marketStrategies.length > 0 && selectedStrategyObjs.length === marketStrategies.length;
+  const anyUsesAlignDays = selectedStrategyObjs.some((s) => s.uses_align_days);
+  const anyUsesYfinance = selectedStrategyObjs.some((s) => s.uses_yfinance);
+
+  const toggleStrategy = (strategyId: string) => {
+    if (selectedSet.has(strategyId)) {
+      const next = selectedStrategies.filter((id) => id !== strategyId);
+      onSelectedStrategiesChange(next);
     } else {
-      onUsParamsChange({ ...usParams, strategy });
+      // Preserve registry display order
+      const nextSet = new Set([...selectedStrategies, strategyId]);
+      const ordered = marketStrategies.filter((s) => nextSet.has(s.id)).map((s) => s.id);
+      onSelectedStrategiesChange(ordered);
     }
   };
 
+  const handleToggleAll = () => {
+    if (allSelected) {
+      if (marketStrategies.length > 0) {
+        onSelectedStrategiesChange([marketStrategies[0].id]);
+      }
+    } else {
+      onSelectedStrategiesChange(marketStrategies.map((s) => s.id));
+    }
+  };
+
+  const chartStrategyIds = useMemo(
+    () =>
+      marketStrategies
+        .filter((s) => s.category === 'pattern' || s.category === 'weekly')
+        .map((s) => s.id),
+    [marketStrategies],
+  );
+
+  const handleSelectChartBundle = () => {
+    if (chartStrategyIds.length > 0) {
+      onSelectedStrategiesChange(chartStrategyIds);
+    }
+  };
+
+  const selectedCount = selectedStrategyObjs.length;
+  const singleSelectedDesc =
+    selectedStrategyObjs.length === 1 ? selectedStrategyObjs[0].description : null;
+
   return (
-    <section className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+    <section className="rounded-xl bg-surface px-4 py-3.5 shadow-card space-y-3">
+      {/* Row 1: Market Switcher + Controls + Action Button */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 flex-wrap">
           {/* Market Segmented Switcher */}
@@ -79,38 +139,6 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
             </button>
           </div>
 
-          {/* Strategy Segmented Switcher */}
-          <div
-            className="inline-flex rounded-lg bg-subtle p-1"
-            role="group"
-            aria-label="选择选股策略"
-          >
-            <button
-              type="button"
-              disabled={isRunning}
-              onClick={() => setStrategy('stage2')}
-              className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer disabled:opacity-50 ${
-                currentStrategy === 'stage2'
-                  ? 'bg-surface text-brand font-semibold shadow-xs'
-                  : 'text-ink-secondary hover:text-ink font-medium'
-              }`}
-            >
-              Stage 2 趋势模板
-            </button>
-            <button
-              type="button"
-              disabled={isRunning}
-              onClick={() => setStrategy('livermore')}
-              className={`px-3 py-1 rounded-md text-xs transition-all cursor-pointer disabled:opacity-50 ${
-                currentStrategy === 'livermore'
-                  ? 'bg-surface text-brand font-semibold shadow-xs'
-                  : 'text-ink-secondary hover:text-ink font-medium'
-              }`}
-            >
-              Livermore 放量波段
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
@@ -129,9 +157,16 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
               <ChevronDown className="w-3.5 h-3.5" />
             )}
           </button>
+
+          {selectedCount >= 2 && (
+            <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-ink-muted">
+              <Layers className="w-3 h-3" />
+              多策略联合模式：行情与日线共享复用，自动生成共振汇总
+            </span>
+          )}
         </div>
 
-        {/* Action Button */}
+        {/* Primary Action Button */}
         <div className="flex items-center gap-2">
           {isRunning ? (
             <button
@@ -145,19 +180,97 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
           ) : (
             <button
               type="button"
+              disabled={selectedCount === 0}
               onClick={onStartRun}
-              className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Play className="w-3 h-3 fill-current" />
-              开始在线选股
+              {selectedCount >= 2
+                ? `一键运行 ${selectedCount} 个策略`
+                : '开始在线选股'}
             </button>
           )}
         </div>
       </div>
 
+      {/* Row 2: Extensible Multi-Select Strategy Pills */}
+      <div
+        className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-hairline"
+        role="group"
+        aria-label="勾选要运行的选股策略"
+      >
+        <span className="text-[11px] font-medium text-ink-muted shrink-0 mr-0.5">
+          策略组合
+          <span className="font-mono tabular-nums ml-1">
+            ({selectedCount}/{marketStrategies.length})
+          </span>
+        </span>
+
+        {marketStrategies.map((s) => {
+          const active = selectedSet.has(s.id);
+          return (
+            <button
+              key={s.id}
+              type="button"
+              disabled={isRunning}
+              onClick={() => toggleStrategy(s.id)}
+              title={s.description}
+              aria-pressed={active}
+              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs border transition-all cursor-pointer disabled:opacity-50 ${
+                active
+                  ? 'bg-brand-tint border-brand text-ink font-semibold'
+                  : 'bg-surface border-control text-ink-secondary hover:text-ink hover:bg-row-hover font-medium'
+              }`}
+            >
+              <span
+                className={`w-3.5 h-3.5 rounded-[4px] flex items-center justify-center transition-colors ${
+                  active
+                    ? 'bg-brand text-white'
+                    : 'border border-control bg-surface text-transparent'
+                }`}
+                aria-hidden="true"
+              >
+                <Check className="w-2.5 h-2.5 stroke-[3]" />
+              </span>
+              <span>{s.name}</span>
+            </button>
+          );
+        })}
+
+        {marketStrategies.length > 1 && (
+          <div className="ml-auto flex items-center gap-1">
+            {chartStrategyIds.length >= 2 && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={handleSelectChartBundle}
+                title="一键勾选全部 5 套纯图像形态策略"
+                className="inline-flex items-center h-7 px-2.5 rounded-lg text-[11px] font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer disabled:opacity-50"
+              >
+                全选图像5策
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={handleToggleAll}
+              className="inline-flex items-center h-7 px-2.5 rounded-lg text-[11px] font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {allSelected ? '仅选首个策略' : `全选全部 (${marketStrategies.length})`}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {singleSelectedDesc && (
+        <div className="text-[11px] text-ink-muted leading-relaxed -mt-1">
+          {singleSelectedDesc}
+        </div>
+      )}
+
       {/* Expandable Parameters Grid */}
       {showAdvanced && (
-        <div className="mt-3.5 pt-3.5 border-t border-hairline">
+        <div className="pt-3 border-t border-hairline">
           {market === 'ashare' ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <label className="block">
@@ -224,7 +337,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
                   type="number"
                   min={1}
                   max={60}
-                  disabled={isRunning || ashareParams.strategy !== 'stage2'}
+                  disabled={isRunning || !anyUsesAlignDays}
                   value={ashareParams.align_days}
                   onChange={(e) =>
                     onAshareParamsChange({
@@ -270,7 +383,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
                   onChange={(e) =>
                     onAshareParamsChange({
                       ...ashareParams,
-                      workers: Math.min(16, Math.max(1, Number(e.target.value) || 4)),
+                      workers: Math.min(16, Math.max(1, Number(e.target.value) || 8)),
                     })
                   }
                   className="mt-1 h-8 w-full rounded-lg bg-surface border border-control px-2.5 text-xs font-mono text-ink tabular-nums focus:border-brand focus:outline-none"
@@ -314,6 +427,24 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
                   />
                   使用系统代理（默认直连国内节点）
                 </label>
+                <label
+                  className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer"
+                  title="过滤近期满屏长上影避雷针、宽幅锯齿毛刺、过度乖离与上方重度套牢区"
+                >
+                  <input
+                    type="checkbox"
+                    disabled={isRunning}
+                    checked={ashareParams.clean_chart_filter}
+                    onChange={(e) =>
+                      onAshareParamsChange({
+                        ...ashareParams,
+                        clean_chart_filter: e.target.checked,
+                      })
+                    }
+                    className="rounded border-control accent-brand cursor-pointer"
+                  />
+                  画质过滤（剔除长上影/毛刺/重套牢）
+                </label>
               </div>
             </div>
           ) : (
@@ -346,7 +477,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
                   type="number"
                   min={1}
                   max={60}
-                  disabled={isRunning || usParams.strategy !== 'stage2'}
+                  disabled={isRunning || !anyUsesAlignDays}
                   value={usParams.align_days}
                   onChange={(e) =>
                     onUsParamsChange({
@@ -361,7 +492,7 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
               <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer pb-1.5">
                 <input
                   type="checkbox"
-                  disabled={isRunning || usParams.strategy !== 'stage2'}
+                  disabled={isRunning || !anyUsesYfinance}
                   checked={usParams.use_yfinance}
                   onChange={(e) =>
                     onUsParamsChange({ ...usParams, use_yfinance: e.target.checked })
@@ -369,6 +500,22 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
                   className="rounded border-control accent-brand cursor-pointer"
                 />
                 启用 yfinance 均线斜率与 VCP 收敛校验
+              </label>
+
+              <label
+                className="sm:col-span-3 inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer pt-0.5"
+                title="过滤近期满屏长上影避雷针、宽幅锯齿毛刺、过度乖离与上方重度套牢区"
+              >
+                <input
+                  type="checkbox"
+                  disabled={isRunning}
+                  checked={usParams.clean_chart_filter}
+                  onChange={(e) =>
+                    onUsParamsChange({ ...usParams, clean_chart_filter: e.target.checked })
+                  }
+                  className="rounded border-control accent-brand cursor-pointer"
+                />
+                画质过滤（剔除满屏长上影避雷针、宽幅毛刺与重套牢区）
               </label>
             </div>
           )}

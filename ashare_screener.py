@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import socket
 import sys
@@ -44,6 +44,14 @@ except ImportError as exc:
     )
     sys.exit(1)
 
+from chart_patterns import (
+    ALL_STRATEGIES,
+    CHART_STRATEGIES,
+    STRATEGY_TITLES,
+    evaluate_chart_quality,
+    evaluate_chart_strategy,
+)
+
 
 TENCENT_RANK_URL = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
 TENCENT_KLINE_URL = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
@@ -66,8 +74,9 @@ DEFAULT_MIN_AVG_AMOUNT_YI = 1.0     # 近 20 日日均成交额下限（亿元�
 DEFAULT_MIN_PRICE = 5.0             # 最低收盘价（元）
 DEFAULT_ALIGN_DAYS = 7              # MA5/10/20/30/60 连续齐头向上最少交易日数
 DEFAULT_SCAN_LIMIT = 800            # 最多拉取历史K线的初筛候选数（0 表示不限制）
-DEFAULT_WORKERS = 4                 # 并发拉取K线线程数（温和并发，防触发风控）
+DEFAULT_WORKERS = 8                 # 并发拉取K线线程数
 DEFAULT_KLINE_DAYS = 320            # 拉取最近 320 个交易日前复权日线（约 16 个月）
+WEEKLY_KLINE_DAYS = 420             # 周线大底突破拉取 420 个交易日（约 84 周）
 DEFAULT_OUTPUT_CSV = "ashare_candidates.csv"
 
 USER_AGENT = (
@@ -77,6 +86,50 @@ USER_AGENT = (
 
 _THREAD_LOCAL = threading.local()
 _USE_ENV_PROXY = False
+
+# 盘后/非交易时段按日有效的内存 K 线缓存: (tx_symbol, days) -> (date_str, df)
+_KLINE_CACHE: dict[tuple[str, int], tuple[str, pd.DataFrame]] = {}
+_KLINE_CACHE_LOCK = threading.Lock()
+
+
+def _is_ashare_market_closed(now: datetime | None = None) -> bool:
+    """判断当前是否为 A 股非交易时段（周末或盘前/盘后），用于决定是否读写日线缓存。"""
+    cur = now or datetime.now()
+    if cur.weekday() >= 5:
+        return True
+    hm = cur.hour * 60 + cur.minute
+    return hm < (9 * 60 + 15) or hm >= (15 * 60 + 5)
+
+
+def _get_cached_kline(tx_symbol: str, days: int) -> pd.DataFrame | None:
+    """读取当日非交易时段缓存的日线 DataFrame 副本；跨日自动失效清理。"""
+    now = datetime.now()
+    if not _is_ashare_market_closed(now):
+        return None
+    today_str = now.strftime("%Y-%m-%d")
+    with _KLINE_CACHE_LOCK:
+        entry = _KLINE_CACHE.get((tx_symbol, days))
+        if entry is None:
+            return None
+        cached_date, cached_df = entry
+        if cached_date != today_str:
+            _KLINE_CACHE.clear()
+            return None
+        return cached_df.copy()
+
+
+def _set_cached_kline(tx_symbol: str, days: int, df: pd.DataFrame) -> None:
+    """在非交易时段写入当日日线缓存；跨日时先清空旧数据。"""
+    now = datetime.now()
+    if not _is_ashare_market_closed(now) or df.empty:
+        return
+    today_str = now.strftime("%Y-%m-%d")
+    with _KLINE_CACHE_LOCK:
+        if _KLINE_CACHE:
+            sample_date = next(iter(_KLINE_CACHE.values()))[0]
+            if sample_date != today_str:
+                _KLINE_CACHE.clear()
+        _KLINE_CACHE[(tx_symbol, days)] = (today_str, df.copy())
 
 
 def configure_network(use_proxy: bool) -> None:
@@ -261,8 +314,21 @@ def fetch_eastmoney_snapshot(
 ) -> list[dict[str, Any]]:
     """备用源 1：从东方财富拉取 A 股初筛快照。"""
     session = _create_session(referer="https://quote.eastmoney.com/")
-    fid = "f24" if strategy == "stage2" else "f10"
-    stop_threshold = 0.0 if strategy == "stage2" else 1.5
+    if strategy == "livermore":
+        fid = "f10"
+        stop_threshold = 1.5
+    elif strategy == "pocket_pivot":
+        fid = "f10"
+        stop_threshold = 0.8
+    elif strategy in ("ep_htf", "weekly_breakout"):
+        fid = "f6"
+        stop_threshold = 2e7
+    elif strategy in ("vcp", "n_pullback"):
+        fid = "f24"
+        stop_threshold = -5.0
+    else:
+        fid = "f24"
+        stop_threshold = 0.0
 
     rows: list[dict[str, Any]] = []
     seen_codes: set[str] = set()
@@ -540,7 +606,19 @@ def prefilter_snapshot(
             continue
 
         # 温和风控：剔除明显下杀，或无量一字涨停（振幅==0 或 最高==最低 且 涨幅>=9.5%，买不进去）
-        crash_limit = -3.0 if strategy == "stage2" else -2.0
+        if strategy == "n_pullback":
+            crash_limit = -5.5
+        elif strategy in ("vcp", "ep_htf"):
+            crash_limit = -4.5
+        elif strategy == "weekly_breakout":
+            crash_limit = -3.5
+        elif strategy == "pocket_pivot":
+            crash_limit = 0.2
+        elif strategy == "stage2":
+            crash_limit = -3.0
+        else:
+            crash_limit = -2.0
+
         amp_f = row.get("amplitude_pct")
         high_f = row.get("high")
         low_f = row.get("low")
@@ -561,15 +639,48 @@ def prefilter_snapshot(
             if perf52w is not None and perf52w <= 0:
                 stats["drop_momentum"] += 1
                 continue
-        else:
+        elif strategy == "livermore":
             vr = row.get("vol_ratio")
             if vr is not None and vr < 1.5:
+                stats["drop_momentum"] += 1
+                continue
+        elif strategy == "vcp":
+            perf60 = row.get("perf_60d")
+            perf52w = row.get("perf_52w")
+            if perf60 is not None and perf60 < -8.0:
+                stats["drop_momentum"] += 1
+                continue
+            if perf52w is not None and perf52w <= 0:
+                stats["drop_momentum"] += 1
+                continue
+        elif strategy == "pocket_pivot":
+            vr = row.get("vol_ratio")
+            if chg_f > 13.0 or (vr is not None and vr < 0.75):
+                stats["drop_momentum"] += 1
+                continue
+        elif strategy == "n_pullback":
+            perf60 = row.get("perf_60d")
+            if chg_f > 7.5 or (perf60 is not None and perf60 <= -2.0):
+                stats["drop_momentum"] += 1
+                continue
+        elif strategy == "ep_htf":
+            perf60 = row.get("perf_60d")
+            if chg_f < 4.0 and perf60 is not None and perf60 < 5.0:
+                stats["drop_momentum"] += 1
+                continue
+        elif strategy == "weekly_breakout":
+            perf60 = row.get("perf_60d")
+            perf52w = row.get("perf_52w")
+            if perf60 is not None and perf60 < -6.0:
+                stats["drop_momentum"] += 1
+                continue
+            if perf52w is not None and perf52w > 95.0:
                 stats["drop_momentum"] += 1
                 continue
 
         candidates.append(row)
 
-    if strategy == "stage2":
+    if strategy in ("stage2", "vcp", "n_pullback"):
         candidates.sort(
             key=lambda x: (
                 x.get("perf_60d") if x.get("perf_60d") is not None else -999.0,
@@ -578,10 +689,31 @@ def prefilter_snapshot(
             ),
             reverse=True,
         )
-    else:
+    elif strategy in ("livermore", "pocket_pivot"):
         candidates.sort(
             key=lambda x: (
                 x.get("vol_ratio") if x.get("vol_ratio") is not None else 0.0,
+                x.get("amount_yuan") or 0.0,
+            ),
+            reverse=True,
+        )
+    elif strategy == "ep_htf":
+        candidates.sort(
+            key=lambda x: (
+                max(
+                    (x.get("change_pct") or 0.0) * 3.5,
+                    x.get("perf_60d") if x.get("perf_60d") is not None else -999.0,
+                ),
+                x.get("amount_yuan") or 0.0,
+            ),
+            reverse=True,
+        )
+    else:
+        # weekly_breakout: 优先活跃成交额 + 近期启动动量
+        candidates.sort(
+            key=lambda x: (
+                (x.get("vol_ratio") or 1.0) * (1.0 if (x.get("perf_60d") or 0.0) > 2.0 else 0.5),
+                x.get("perf_60d") if x.get("perf_60d") is not None else -999.0,
                 x.get("amount_yuan") or 0.0,
             ),
             reverse=True,
@@ -604,7 +736,6 @@ def fetch_kline_tencent(
     params = {"param": f"{tx_symbol},day,,,{days},qfq", "type": "rtjson"}
     for attempt in range(3):
         try:
-            time.sleep(0.04)
             resp = sess.get(TENCENT_KLINE_URL, params=params, timeout=timeout)
             if resp.status_code != 200:
                 time.sleep(0.3 * (attempt + 1))
@@ -702,12 +833,18 @@ def fetch_kline_with_fallback(
     days: int = DEFAULT_KLINE_DAYS,
     cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any], pd.DataFrame | None, str]:
-    """拉取单股前复权日线：腾讯主力，失败自动回退东财。"""
+    """拉取单股前复权日线：非交易时段优先读当日内存缓存，未命中则腾讯主力、失败回退东财。"""
     if cancel_event is not None and cancel_event.is_set():
         return item, None, "cancelled"
 
-    df = fetch_kline_tencent(item["tx_symbol"], days=days)
+    tx_symbol = item["tx_symbol"]
+    cached_df = _get_cached_kline(tx_symbol, days)
+    if cached_df is not None and not cached_df.empty:
+        return item, cached_df, "cache"
+
+    df = fetch_kline_tencent(tx_symbol, days=days)
     if df is not None and not df.empty:
+        _set_cached_kline(tx_symbol, days, df)
         return item, df, "tx"
 
     if cancel_event is not None and cancel_event.is_set():
@@ -715,6 +852,7 @@ def fetch_kline_with_fallback(
 
     df = fetch_kline_eastmoney(item["em_secid"], days=days)
     if df is not None and not df.empty:
+        _set_cached_kline(tx_symbol, days, df)
         return item, df, "em"
 
     return item, None, "none"
@@ -815,6 +953,7 @@ def evaluate_stage2_stock(
     kdf: pd.DataFrame,
     align_days: int,
     min_avg_amount_yi: float,
+    clean_chart_filter: bool = False,
 ) -> tuple[dict[str, Any] | None, str]:
     """对单只 A 股执行《股票魔法师》Stage 2 完整校验与打标。"""
     if len(kdf) < 230:
@@ -919,6 +1058,10 @@ def evaluate_stage2_stock(
     pct_above_52w_low = round((latest_close - lo52) / lo52 * 100, 2)
     rs_score = round(0.4 * perf_3m + 0.3 * perf_6m + 0.3 * perf_1y, 2)
 
+    quality = evaluate_chart_quality(kdf, market="ashare", strategy="stage2")
+    if clean_chart_filter and not quality["passed"]:
+        return None, "drop_chart_quality"
+
     result = {
         "code": item["code"],
         "name": item["name"],
@@ -950,6 +1093,8 @@ def evaluate_stage2_stock(
         "sma200_1m_chg_pct": sma200_1m_chg_pct,
         "vol_contraction_ratio": contraction_ratio,
         "vol_5_30_ratio": vol_5_30_ratio,
+        "chart_quality_score": quality["chart_quality_score"],
+        "overhead_supply_pct": quality["overhead_supply_pct"],
         "pattern_tag": "",
         "stop_loss_7pct": round(latest_close * 0.93, 2),
     }
@@ -961,6 +1106,7 @@ def evaluate_livermore_stock(
     item: dict[str, Any],
     kdf: pd.DataFrame,
     min_avg_amount_yi: float,
+    clean_chart_filter: bool = False,
 ) -> tuple[dict[str, Any] | None, str]:
     """对单只 A 股执行利弗莫尔放量趋势筛选（close > SMA50 > SMA200 + 放量）。"""
     if len(kdf) < 205:
@@ -1006,6 +1152,10 @@ def evaluate_livermore_stock(
     else:
         pattern_tag = "放量突破"
 
+    quality = evaluate_chart_quality(kdf, market="ashare", strategy="livermore")
+    if clean_chart_filter and not quality["passed"]:
+        return None, "drop_chart_quality"
+
     result = {
         "code": item["code"],
         "name": item["name"],
@@ -1025,8 +1175,57 @@ def evaluate_livermore_stock(
         "SMA50": round(sma50, 2),
         "SMA200": round(sma200, 2),
         "dist_sma10_pct": dist_sma10_pct,
+        "chart_quality_score": quality["chart_quality_score"],
+        "overhead_supply_pct": quality["overhead_supply_pct"],
         "pattern_tag": pattern_tag,
         "stop_loss_7pct": round(latest_close * 0.93, 2),
+    }
+    return result, "kept"
+
+
+def evaluate_chart_pattern_stock(
+    item: dict[str, Any],
+    kdf: pd.DataFrame,
+    strategy: str,
+    min_avg_amount_yi: float,
+    clean_chart_filter: bool = True,
+) -> tuple[dict[str, Any] | None, str]:
+    """对单只 A 股执行 5 套纯图像形态策略（VCP / 口袋支点 / N字回踩 / EP旗形 / 周线大底）。"""
+    if len(kdf) < 120:
+        return None, "drop_kline_short"
+
+    amt_s = kdf["amount"].astype(float)
+    avg_amt_20d_yi = float(amt_s.tail(20).mean()) / 1e8
+    if avg_amt_20d_yi < min_avg_amount_yi:
+        return None, "drop_avg_amount"
+
+    chart_res, reason = evaluate_chart_strategy(
+        strategy=strategy,
+        df=kdf,
+        market="ashare",
+        clean_chart_filter=clean_chart_filter,
+    )
+    if chart_res is None:
+        return None, reason
+
+    change_pct = (
+        round(float(item["change_pct"]), 2)
+        if item.get("change_pct") is not None
+        else chart_res["change_pct"]
+    )
+    result = {
+        "code": item["code"],
+        "name": item["name"],
+        "board": item["board"],
+        **chart_res,
+        "change_pct": change_pct,
+        "turnover_pct": round(float(item["turnover_pct"]), 2)
+        if item.get("turnover_pct") is not None
+        else None,
+        "amount_20d_avg_yi": round(avg_amt_20d_yi, 2),
+        "market_cap_yi": round(float(item["mcap_yuan"]) / 1e8, 2)
+        if item.get("mcap_yuan")
+        else None,
     }
     return result, "kept"
 
@@ -1037,6 +1236,7 @@ def run_kline_screening(
     align_days: int,
     min_avg_amount_yi: float,
     workers: int,
+    clean_chart_filter: bool = True,
     progress_callback: Callable[[int, int, dict[str, int]], None] | None = None,
     log_callback: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
@@ -1052,6 +1252,7 @@ def run_kline_screening(
         "total": len(candidates),
         "kline_tx": 0,
         "kline_em": 0,
+        "kline_cache": 0,
         "kline_fail": 0,
         "drop_kline_short": 0,
         "drop_avg_amount": 0,
@@ -1061,14 +1262,24 @@ def run_kline_screening(
         "drop_sma_slope": 0,
         "drop_ma_chop": 0,
         "drop_rel_vol": 0,
+        "drop_trend_base": 0,
+        "drop_vcp_contraction": 0,
+        "drop_pocket_vol": 0,
+        "drop_n_pillar": 0,
+        "drop_n_pullback": 0,
+        "drop_ep_signal": 0,
+        "drop_weekly_base": 0,
+        "drop_weekly_breakout": 0,
+        "drop_chart_quality": 0,
         "kept": 0,
     }
 
     if not candidates:
         return pd.DataFrame(), stats
 
+    kline_days = WEEKLY_KLINE_DAYS if strategy == "weekly_breakout" else DEFAULT_KLINE_DAYS
     _log(
-        f"[历史日线精筛] 正在并发拉取 {len(candidates)} 只初筛标的近 {DEFAULT_KLINE_DAYS} 交易日前复权日线"
+        f"[历史日线精筛] 正在并发拉取 {len(candidates)} 只初筛标的近 {kline_days} 交易日前复权日线"
         f"（腾讯主力 + 东财备用，线程数={workers}）..."
     )
     t0 = time.time()
@@ -1077,7 +1288,7 @@ def run_kline_screening(
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [
-            executor.submit(fetch_kline_with_fallback, item, DEFAULT_KLINE_DAYS, cancel_event)
+            executor.submit(fetch_kline_with_fallback, item, kline_days, cancel_event)
             for item in candidates
         ]
         for fut in as_completed(futures):
@@ -1094,6 +1305,8 @@ def run_kline_screening(
                 stats["kline_tx"] += 1
             elif source == "em":
                 stats["kline_em"] += 1
+            elif source == "cache":
+                stats["kline_cache"] += 1
             else:
                 stats["kline_fail"] += 1
                 if progress_callback is not None and (done_count % 5 == 0 or done_count == len(candidates)):
@@ -1107,12 +1320,22 @@ def run_kline_screening(
                     kdf,
                     align_days=align_days,
                     min_avg_amount_yi=min_avg_amount_yi,
+                    clean_chart_filter=clean_chart_filter,
                 )
-            else:
+            elif strategy == "livermore":
                 row, reason = evaluate_livermore_stock(
                     item,
                     kdf,
                     min_avg_amount_yi=min_avg_amount_yi,
+                    clean_chart_filter=clean_chart_filter,
+                )
+            else:
+                row, reason = evaluate_chart_pattern_stock(
+                    item,
+                    kdf,
+                    strategy=strategy,
+                    min_avg_amount_yi=min_avg_amount_yi,
+                    clean_chart_filter=clean_chart_filter,
                 )
 
             if row is not None:
@@ -1125,15 +1348,20 @@ def run_kline_screening(
                 progress_callback(done_count, len(candidates), dict(stats))
 
             if done_count % 150 == 0 or done_count == len(candidates):
+                ok_total = stats["kline_tx"] + stats["kline_em"] + stats["kline_cache"]
+                cache_note = f"，缓存 {stats['kline_cache']}" if stats["kline_cache"] > 0 else ""
                 _log(
                     f"  进度：{done_count}/{len(candidates)} "
-                    f"（耗时 {time.time() - t0:.1f}s，成功 {stats['kline_tx'] + stats['kline_em']}，命中 {stats['kept']}）"
+                    f"（耗时 {time.time() - t0:.1f}s，成功 {ok_total}{cache_note}，命中 {stats['kept']}）"
                 )
 
     df = pd.DataFrame(kept_rows)
     if not df.empty:
-        sort_col = "rs_score" if strategy == "stage2" else "relative_volume_10d"
-        df = df.sort_values(by=sort_col, ascending=False).reset_index(drop=True)
+        if strategy in CHART_STRATEGIES and "setup_score" in df.columns:
+            df = df.sort_values(by=["setup_score", "rs_score"], ascending=[False, False]).reset_index(drop=True)
+        else:
+            sort_col = "rs_score" if strategy == "stage2" else "relative_volume_10d"
+            df = df.sort_values(by=sort_col, ascending=False).reset_index(drop=True)
     return df, stats
 
 
@@ -1171,13 +1399,12 @@ def save_outputs_and_preview(
             "dist_ma5_pct",
             "pct_from_52w_high",
             "relative_volume_10d",
-            "amount_20d_avg_yi",
-            "market_cap_yi",
+            "chart_quality_score",
             "pattern_tag",
             "stop_loss_7pct",
         ]
         order_desc = "按 RS 相对强弱代理评分降序"
-    else:
+    elif strategy == "livermore":
         preview_cols = [
             "code",
             "name",
@@ -1188,10 +1415,29 @@ def save_outputs_and_preview(
             "amount_20d_avg_yi",
             "market_cap_yi",
             "dist_sma10_pct",
+            "chart_quality_score",
             "pattern_tag",
             "stop_loss_7pct",
         ]
         order_desc = "按 10 日相对量能降序"
+    else:
+        preview_cols = [
+            "code",
+            "name",
+            "board",
+            "close",
+            "change_pct",
+            "setup_score",
+            "chart_quality_score",
+            "rs_score",
+            "relative_volume_10d",
+            "pattern_tag",
+            "stop_loss_struct",
+            "setup_detail",
+        ]
+        order_desc = "按形态综合评分降序"
+
+    preview_cols = [c for c in preview_cols if c in export_df.columns]
 
     show_n = min(preview_count, len(export_df))
     print(f"\n[筛选结果预览] 前 {show_n} 条（{order_desc}）：")
@@ -1213,9 +1459,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--strategy",
-        choices=("stage2", "livermore"),
+        choices=ALL_STRATEGIES,
         default=DEFAULT_STRATEGY,
-        help="选股策略：stage2（默认，第二阶段趋势模板+均线齐头向上）或 livermore（放量波段趋势）",
+        help=(
+            "选股策略：stage2（第二阶段趋势模板）、livermore（放量波段）、"
+            "vcp（真·VCP波动收缩）、pocket_pivot（口袋支点+均线粘合）、"
+            "n_pullback（N字回踩二波）、ep_htf（EP跳空/高位旗形）、weekly_breakout（周线大底突破）"
+        ),
+    )
+    parser.add_argument(
+        "--no-clean-filter",
+        action="store_true",
+        help="关闭图像画质过滤（默认对 5 套纯图像形态策略开启，用于剔除满屏长上影/毛刺/重套牢）",
     )
     parser.add_argument(
         "--min-mcap",
@@ -1301,11 +1556,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     configure_network(use_proxy=args.use_proxy)
 
-    strategy_title = (
-        "A股《股票魔法师》第二阶段趋势模板（Stage 2）"
-        if args.strategy == "stage2"
-        else "A股利弗莫尔放量趋势（Livermore）"
-    )
+    strategy_title = f"A股 {STRATEGY_TITLES.get(args.strategy, args.strategy)}"
     print(f"========== 第一步：{strategy_title}（纯国内快照初筛） ==========")
     t_start = time.time()
 
@@ -1341,12 +1592,14 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     print("\n========== 第二步：前复权日线精确校验 ==========")
+    clean_filter = (not args.no_clean_filter) and (args.strategy in CHART_STRATEGIES)
     df, k_stats = run_kline_screening(
         candidates=candidates,
         strategy=args.strategy,
         align_days=args.align_days,
         min_avg_amount_yi=args.min_avg_amount,
         workers=args.workers,
+        clean_chart_filter=clean_filter,
     )
 
     if args.strategy == "stage2":
@@ -1359,12 +1612,22 @@ def main(argv: list[str] | None = None) -> int:
             f"近{args.align_days}日均线缠绕/破MA5={k_stats['drop_ma_chop']} | "
             f"最终命中={k_stats['kept']}"
         )
-    else:
+    elif args.strategy == "livermore":
         print(
             "[日线精筛统计] "
             f"腾讯成功={k_stats['kline_tx']} | 东财回退={k_stats['kline_em']} | 拉取失败={k_stats['kline_fail']} | "
             f"数据不足={k_stats['drop_kline_short']} | 20日均额不足={k_stats['drop_avg_amount']} | "
             f"均线不符={k_stats['drop_ma_align']} | 10日相对量能<1.5={k_stats['drop_rel_vol']} | "
+            f"最终命中={k_stats['kept']}"
+        )
+    else:
+        print(
+            "[图像形态精筛统计] "
+            f"腾讯成功={k_stats['kline_tx']} | 东财回退={k_stats['kline_em']} | 拉取失败={k_stats['kline_fail']} | "
+            f"数据不足={k_stats['drop_kline_short']} | 20日均额不足={k_stats['drop_avg_amount']} | "
+            f"趋势底座不符={k_stats['drop_trend_base']} | "
+            f"形态未达标={k_stats['drop_vcp_contraction'] + k_stats['drop_pocket_vol'] + k_stats['drop_n_pillar'] + k_stats['drop_n_pullback'] + k_stats['drop_ep_signal'] + k_stats['drop_weekly_base'] + k_stats['drop_weekly_breakout']} | "
+            f"画质过滤淘汰={k_stats['drop_chart_quality']} | "
             f"最终命中={k_stats['kept']}"
         )
 

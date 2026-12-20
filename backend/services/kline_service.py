@@ -9,14 +9,16 @@ from typing import Any
 import pandas as pd
 
 import ashare_screener
+from chart_patterns import resample_to_weekly
 import livermore_sync
 
 
-MA_WINDOWS = (5, 10, 20, 30, 50, 150, 200)
+DAILY_MA_WINDOWS = (5, 10, 20, 30, 50, 150, 200)
+WEEKLY_MA_WINDOWS = (5, 10, 20, 30, 40, 50)
 CACHE_TTL_SECONDS = 600
 
 _CACHE_LOCK = threading.Lock()
-_KLINE_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_KLINE_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 
 
 def _build_kline_payload(
@@ -24,8 +26,9 @@ def _build_kline_payload(
     symbol: str,
     source: str,
     df: pd.DataFrame,
+    interval: str = "daily",
 ) -> dict[str, Any]:
-    work = df.copy()
+    work = resample_to_weekly(df) if interval == "weekly" else df.copy()
     work["date"] = work["date"].astype(str).str.slice(0, 10)
     work = work.drop_duplicates(subset=["date"], keep="last").sort_values("date").reset_index(drop=True)
 
@@ -43,9 +46,10 @@ def _build_kline_payload(
             }
         )
 
+    ma_windows = WEEKLY_MA_WINDOWS if interval == "weekly" else DAILY_MA_WINDOWS
     ma_dict: dict[str, list[dict[str, Any]]] = {}
     dates = work["date"].tolist()
-    for w in MA_WINDOWS:
+    for w in ma_windows:
         sma = close_s.rolling(w).mean()
         points = []
         for dt, val in zip(dates, sma.tolist()):
@@ -59,6 +63,7 @@ def _build_kline_payload(
     return {
         "market": market,
         "symbol": symbol,
+        "interval": interval,
         "source": source,
         "candles": candles,
         "ma": ma_dict,
@@ -67,7 +72,7 @@ def _build_kline_payload(
     }
 
 
-def _fetch_ashare_kline(symbol: str) -> tuple[pd.DataFrame, str]:
+def _fetch_ashare_kline(symbol: str, interval: str = "daily") -> tuple[pd.DataFrame, str]:
     code = symbol.strip().zfill(6)
     mkt_prefix, mkt_flag = ashare_screener.get_market_prefix(code)
     item = {
@@ -76,19 +81,22 @@ def _fetch_ashare_kline(symbol: str) -> tuple[pd.DataFrame, str]:
         "em_secid": f"{mkt_flag}.{code}",
     }
     ashare_screener.configure_network(use_proxy=False)
-    _, df, src = ashare_screener.fetch_kline_with_fallback(item, days=320)
+    days = ashare_screener.WEEKLY_KLINE_DAYS if interval == "weekly" else 320
+    _, df, src = ashare_screener.fetch_kline_with_fallback(item, days=days)
     if df is None or df.empty:
         raise RuntimeError(f"未能拉取 A 股 {code} 的历史 K 线数据（腾讯/东财均无返回）。")
-    source_name = "腾讯财经(前复权)" if src == "tx" else "东方财富(前复权)"
+    suffix = "前复权·周线" if interval == "weekly" else "前复权"
+    source_name = f"腾讯财经({suffix})" if src in ("tx", "cache") else f"东方财富({suffix})"
     return df, source_name
 
 
-def _fetch_us_kline(symbol: str) -> tuple[pd.DataFrame, str]:
+def _fetch_us_kline(symbol: str, interval: str = "daily") -> tuple[pd.DataFrame, str]:
     if livermore_sync.yf is None:
         raise RuntimeError("后端未安装 yfinance，无法拉取美股历史 K 线。")
     yf_sym = symbol.strip().upper().replace(".", "-")
     ticker = livermore_sync.yf.Ticker(yf_sym)
-    hist = ticker.history(period="18mo", auto_adjust=True)
+    period = "2y" if interval == "weekly" else "18mo"
+    hist = ticker.history(period=period, auto_adjust=True)
     if hist is None or hist.empty:
         raise RuntimeError(f"未能从 yfinance 拉取美股 {symbol} 的历史 K 线数据。")
 
@@ -106,13 +114,16 @@ def _fetch_us_kline(symbol: str) -> tuple[pd.DataFrame, str]:
     ).dropna()
     if df.empty:
         raise RuntimeError(f"美股 {symbol} 清洗后的历史 K 线为空。")
-    return df, "yfinance (复权)"
+    source_label = "yfinance (复权·周线)" if interval == "weekly" else "yfinance (复权)"
+    return df, source_label
 
 
-def get_kline_data(market: str, symbol: str) -> dict[str, Any]:
-    """Fetch (or serve cached) daily OHLCV + MA series for a stock."""
+def get_kline_data(market: str, symbol: str, interval: str = "daily") -> dict[str, Any]:
+    """Fetch (or serve cached) daily or weekly OHLCV + MA series for a stock."""
+    if interval not in ("daily", "weekly"):
+        raise ValueError(f"不支持的 K 线周期：{interval}")
     norm_symbol = symbol.strip().upper()
-    cache_key = (market, norm_symbol)
+    cache_key = (market, norm_symbol, interval)
     now = time.time()
 
     with _CACHE_LOCK:
@@ -121,13 +132,13 @@ def get_kline_data(market: str, symbol: str) -> dict[str, Any]:
             return cached[1]
 
     if market == "ashare":
-        df, source = _fetch_ashare_kline(norm_symbol)
+        df, source = _fetch_ashare_kline(norm_symbol, interval=interval)
     elif market == "us":
-        df, source = _fetch_us_kline(norm_symbol)
+        df, source = _fetch_us_kline(norm_symbol, interval=interval)
     else:
         raise ValueError(f"不支持的市场类型：{market}")
 
-    payload = _build_kline_payload(market, norm_symbol, source, df)
+    payload = _build_kline_payload(market, norm_symbol, source, df, interval=interval)
     with _CACHE_LOCK:
         _KLINE_CACHE[cache_key] = (now, payload)
     return payload

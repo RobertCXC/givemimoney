@@ -57,6 +57,39 @@ def get_longbridge_status() -> dict[str, Any]:
     }
 
 
+def _normalize_longbridge_df(results: list[dict[str, Any]]) -> pd.DataFrame:
+    """Normalize arbitrary strategy / resonance result rows for livermore_sync.sync_to_longbridge."""
+    df = pd.DataFrame(results)
+    if df.empty:
+        return df
+    if "longbridge_symbol" not in df.columns and "symbol" in df.columns:
+        df["longbridge_symbol"] = df["symbol"].astype(str).apply(
+            lambda s: s if s.endswith(".US") else f"{s}.US"
+        )
+    if "rs_score" in df.columns:
+        df["rs_score"] = pd.to_numeric(df["rs_score"], errors="coerce").fillna(0.0)
+        if "pct_from_52w_high" not in df.columns:
+            df["pct_from_52w_high"] = 0.0
+        else:
+            df["pct_from_52w_high"] = pd.to_numeric(
+                df["pct_from_52w_high"], errors="coerce"
+            ).fillna(0.0)
+    if "dist_sma10_pct" not in df.columns:
+        df["dist_sma10_pct"] = 0.0
+    else:
+        df["dist_sma10_pct"] = pd.to_numeric(df["dist_sma10_pct"], errors="coerce").fillna(0.0)
+    for col in ("close", "change_pct", "relative_volume_10d", "stop_loss_7pct"):
+        if col not in df.columns:
+            df[col] = 0.0
+        else:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+    if "pattern_tag" not in df.columns:
+        df["pattern_tag"] = ""
+    else:
+        df["pattern_tag"] = df["pattern_tag"].fillna("").astype(str)
+    return df
+
+
 def sync_run_to_longbridge(
     run_detail: dict[str, Any],
     group_name: str,
@@ -68,11 +101,34 @@ def sync_run_to_longbridge(
         raise ValueError("仅支持将美股选股结果同步至长桥自选分组。")
 
     results = run_detail.get("results") or []
-    df = pd.DataFrame(results)
-    if not df.empty and "longbridge_symbol" not in df.columns and "symbol" in df.columns:
-        df["longbridge_symbol"] = df["symbol"].astype(str).apply(
-            lambda s: s if s.endswith(".US") else f"{s}.US"
-        )
+    df = _normalize_longbridge_df(results)
+
+    effective_top = top_n if top_n > 0 else None
+    return livermore_sync.sync_to_longbridge(
+        df=df,
+        top_n=effective_top,
+        group_name=group_name.strip(),
+        dry_run=dry_run,
+    )
+
+
+def sync_batch_to_longbridge(
+    batch_detail: dict[str, Any],
+    min_hits: int,
+    group_name: str,
+    top_n: int,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """Sync a US batch's resonance/summary results (filtered by min_hits) to Longbridge."""
+    if batch_detail.get("market") != "us":
+        raise ValueError("仅支持将美股批量选股结果同步至长桥自选分组。")
+
+    rows = [
+        row
+        for row in (batch_detail.get("resonance_results") or [])
+        if int(row.get("match_count") or 0) >= min_hits
+    ]
+    df = _normalize_longbridge_df(rows)
 
     effective_top = top_n if top_n > 0 else None
     return livermore_sync.sync_to_longbridge(

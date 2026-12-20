@@ -6,8 +6,15 @@ import {
   KLINE_MA_CONFIG,
   PATTERN_BADGE_CLASSES,
   UI_TOKENS,
+  WEEKLY_KLINE_MA_CONFIG,
 } from '../styles/tokens';
-import type { ColorScheme, KlineResponse, MarketType, StockRow } from '../types/screener';
+import type {
+  ColorScheme,
+  KlineIntervalType,
+  KlineResponse,
+  MarketType,
+  StockRow,
+} from '../types/screener';
 
 interface KlineModalProps {
   market: MarketType;
@@ -23,20 +30,31 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   onClose,
 }) => {
   const symbol = String(stock.code || stock.symbol || '');
+  const defaultInterval: KlineIntervalType = String(stock.pattern_tag || '').startsWith('周线')
+    ? 'weekly'
+    : 'daily';
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
+  const [interval, setInterval] = useState<KlineIntervalType>(defaultInterval);
   const [data, setData] = useState<KlineResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [enabledMa, setEnabledMa] = useState<Record<string, boolean>>(() =>
+  const [enabledDailyMa, setEnabledDailyMa] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(KLINE_MA_CONFIG.map((m) => [m.key, m.defaultOn])),
   );
+  const [enabledWeeklyMa, setEnabledWeeklyMa] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(WEEKLY_KLINE_MA_CONFIG.map((m) => [m.key, m.defaultOn])),
+  );
+
+  const maConfig = interval === 'weekly' ? WEEKLY_KLINE_MA_CONFIG : KLINE_MA_CONFIG;
+  const enabledMa = interval === 'weekly' ? enabledWeeklyMa : enabledDailyMa;
+  const setEnabledMa = interval === 'weekly' ? setEnabledWeeklyMa : setEnabledDailyMa;
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
     api
-      .getKline(market, symbol)
+      .getKline(market, symbol, interval)
       .then((res) => {
         if (active) setData(res);
       })
@@ -50,7 +68,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     return () => {
       active = false;
     };
-  }, [market, symbol]);
+  }, [market, symbol, interval]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -105,6 +123,32 @@ export const KlineModal: React.FC<KlineModalProps> = ({
       })),
     );
 
+    // Structural stop-loss & pivot horizontal price lines
+    const structStop =
+      typeof stock.stop_loss_struct === 'number' ? stock.stop_loss_struct : null;
+    if (structStop) {
+      candleSeries.createPriceLine({
+        price: structStop,
+        color: UI_TOKENS.ochre,
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: `结构止损 ${structStop.toFixed(2)}`,
+      });
+    }
+
+    const pivotPrice = typeof stock.pivot_price === 'number' ? stock.pivot_price : null;
+    if (pivotPrice) {
+      candleSeries.createPriceLine({
+        price: pivotPrice,
+        color: '#0284C7',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: `关键枢轴 ${pivotPrice.toFixed(2)}`,
+      });
+    }
+
     // 7% stop-loss horizontal price line
     const stopPrice =
       typeof stock.stop_loss_7pct === 'number' ? stock.stop_loss_7pct : data.stop_loss_7pct;
@@ -136,23 +180,24 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     );
 
     // Moving average lines
-    for (const cfg of KLINE_MA_CONFIG) {
+    for (const cfg of maConfig) {
       if (!enabledMa[cfg.key]) continue;
       const pts = data.ma[cfg.key];
       if (!pts || pts.length === 0) continue;
       const line = chart.addLineSeries({
         color: cfg.color,
-        lineWidth: cfg.key === 'ma200' || cfg.key === 'ma50' ? 2 : 1,
+        lineWidth: cfg.key === 'ma200' || cfg.key === 'ma50' || cfg.key === 'ma30' ? 2 : 1,
         priceLineVisible: false,
         lastValueVisible: false,
       });
       line.setData(pts);
     }
 
-    // Show latest ~130 trading days by default
+    // Show latest ~130 daily bars or ~75 weekly bars by default
     const len = data.candles.length;
-    if (len > 130) {
-      chart.timeScale().setVisibleLogicalRange({ from: len - 130, to: len + 4 });
+    const defaultSpan = interval === 'weekly' ? 75 : 130;
+    if (len > defaultSpan) {
+      chart.timeScale().setVisibleLogicalRange({ from: len - defaultSpan, to: len + 4 });
     } else {
       chart.timeScale().fitContent();
     }
@@ -167,7 +212,16 @@ export const KlineModal: React.FC<KlineModalProps> = ({
       window.removeEventListener('resize', handleResize);
       chart.remove();
     };
-  }, [data, enabledMa, colorScheme, stock.stop_loss_7pct]);
+  }, [
+    data,
+    enabledMa,
+    maConfig,
+    interval,
+    colorScheme,
+    stock.stop_loss_7pct,
+    stock.stop_loss_struct,
+    stock.pivot_price,
+  ]);
 
   const chg = Number(stock.change_pct ?? 0);
   const upText = colorScheme === 'cn' ? 'text-crimson' : 'text-emerald';
@@ -228,6 +282,20 @@ export const KlineModal: React.FC<KlineModalProps> = ({
               {chg > 0 ? `+${chg.toFixed(2)}%` : `${chg.toFixed(2)}%`}
             </strong>
           </span>
+          {typeof stock.setup_score === 'number' && (
+            <span>
+              <span className="font-sans text-ink-muted">形态评分：</span>
+              <strong className="text-brand font-semibold">{stock.setup_score.toFixed(1)}</strong>
+            </span>
+          )}
+          {typeof stock.chart_quality_score === 'number' && (
+            <span>
+              <span className="font-sans text-ink-muted">画质：</span>
+              <strong className="text-emerald font-semibold">
+                {stock.chart_quality_score.toFixed(0)}
+              </strong>
+            </span>
+          )}
           {typeof stock.rs_score === 'number' && (
             <span>
               <span className="font-sans text-ink-muted">RS评分：</span>
@@ -254,6 +322,14 @@ export const KlineModal: React.FC<KlineModalProps> = ({
               <strong className="text-brand font-semibold">{stock.vol_contraction_ratio}</strong>
             </span>
           )}
+          {typeof stock.stop_loss_struct === 'number' && (
+            <span>
+              <span className="font-sans text-ink-muted">结构止损：</span>
+              <strong className="text-ochre font-semibold">
+                {stock.stop_loss_struct.toFixed(2)}
+              </strong>
+            </span>
+          )}
           <span>
             <span className="font-sans text-ink-muted">7%止损：</span>
             <strong className="text-crimson font-semibold">
@@ -262,29 +338,65 @@ export const KlineModal: React.FC<KlineModalProps> = ({
                 : stock.stop_loss_7pct}
             </strong>
           </span>
+          {stock.setup_detail && (
+            <span className="font-sans text-[11px] text-ink-secondary">
+              {String(stock.setup_detail)}
+            </span>
+          )}
         </div>
 
-        {/* MA toggles */}
-        <div className="px-5 py-2.5 border-b border-hairline flex flex-wrap items-center gap-1.5 bg-surface">
-          <span className="text-[11px] font-medium text-ink-muted mr-1">均线叠加：</span>
-          {KLINE_MA_CONFIG.map((m) => (
+        {/* Interval & MA toggles */}
+        <div className="px-5 py-2.5 border-b border-hairline flex flex-wrap items-center justify-between gap-2 bg-surface">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-ink-muted mr-1">均线叠加：</span>
+            {maConfig.map((m) => (
+              <button
+                key={m.key}
+                type="button"
+                onClick={() => setEnabledMa((prev) => ({ ...prev, [m.key]: !prev[m.key] }))}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors cursor-pointer ${
+                  enabledMa[m.key]
+                    ? 'bg-subtle text-ink border-control font-medium'
+                    : 'bg-surface text-ink-muted border-hairline hover:text-ink-secondary'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: enabledMa[m.key] ? m.color : '#CBD5E1' }}
+                />
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          <div
+            className="inline-flex rounded-lg bg-subtle p-0.5"
+            role="group"
+            aria-label="切换K线周期"
+          >
             <button
-              key={m.key}
               type="button"
-              onClick={() => setEnabledMa((prev) => ({ ...prev, [m.key]: !prev[m.key] }))}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors cursor-pointer ${
-                enabledMa[m.key]
-                  ? 'bg-subtle text-ink border-control font-medium'
-                  : 'bg-surface text-ink-muted border-hairline hover:text-ink-secondary'
+              onClick={() => setInterval('daily')}
+              className={`px-2.5 py-1 rounded-md text-[11px] transition-all cursor-pointer ${
+                interval === 'daily'
+                  ? 'bg-surface text-brand font-semibold shadow-xs'
+                  : 'text-ink-secondary hover:text-ink font-medium'
               }`}
             >
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{ backgroundColor: enabledMa[m.key] ? m.color : '#CBD5E1' }}
-              />
-              {m.label}
+              日线
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setInterval('weekly')}
+              className={`px-2.5 py-1 rounded-md text-[11px] transition-all cursor-pointer ${
+                interval === 'weekly'
+                  ? 'bg-surface text-brand font-semibold shadow-xs'
+                  : 'text-ink-secondary hover:text-ink font-medium'
+              }`}
+            >
+              周线
+            </button>
+          </div>
         </div>
 
         {/* Chart Area */}

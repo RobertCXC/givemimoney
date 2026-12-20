@@ -20,8 +20,17 @@ import argparse
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
+
+from chart_patterns import (
+    ALL_STRATEGIES,
+    CHART_STRATEGIES,
+    STRATEGY_TITLES,
+    evaluate_chart_quality,
+    evaluate_chart_strategy,
+)
 
 
 class ScreeningCancelled(Exception):
@@ -69,6 +78,10 @@ DEFAULT_STAGE2_TOP_N = 30
 DEFAULT_ALIGN_DAYS = 7
 DEFAULT_GROUP_NAME = "Livermore"
 DEFAULT_OUTPUT_CSV = "livermore_candidates.csv"
+YF_CACHE_TTL_SECONDS = 1800
+
+_YF_CACHE_LOCK = threading.Lock()
+_YF_OHLCV_CACHE: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
 
 # 剔除与 QQQM 定投底仓重叠的权重核心股
 BLACKLIST_SYMBOLS: set[str] = {
@@ -115,11 +128,14 @@ TV_COLUMNS: list[str] = [
 
 def build_tradingview_payload(strategy: str, limit: int) -> dict[str, Any]:
     """根据策略类型构造 TradingView 美股扫描请求体。"""
+    base_filters = [
+        {"left": "exchange", "operation": "in_range", "right": ["NYSE", "NASDAQ"]},
+        {"left": "close", "operation": "greater", "right": 10},
+        {"left": "average_volume_30d_calc", "operation": "greater", "right": 300_000},
+    ]
     if strategy == "stage2":
         filters = [
-            {"left": "exchange", "operation": "in_range", "right": ["NYSE", "NASDAQ"]},
-            {"left": "close", "operation": "greater", "right": 10},
-            {"left": "average_volume_30d_calc", "operation": "greater", "right": 300_000},
+            *base_filters,
             {"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
             {"left": "close", "operation": "greater", "right": "SMA50"},
             {"left": "SMA10", "operation": "greater", "right": "SMA50"},
@@ -129,7 +145,7 @@ def build_tradingview_payload(strategy: str, limit: int) -> dict[str, Any]:
             {"left": "Perf.Y", "operation": "greater", "right": 0},
         ]
         sort_by = "Perf.6M"
-    else:
+    elif strategy == "livermore":
         filters = [
             {"left": "exchange", "operation": "in_range", "right": ["NYSE", "NASDAQ"]},
             {"left": "close", "operation": "greater", "right": 10},
@@ -140,6 +156,65 @@ def build_tradingview_payload(strategy: str, limit: int) -> dict[str, Any]:
             {"left": "relative_volume_10d_calc", "operation": "greater", "right": 1.5},
         ]
         sort_by = "relative_volume_10d_calc"
+    elif strategy == "vcp":
+        filters = [
+            *base_filters,
+            {"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
+            {"left": "close", "operation": "greater", "right": "SMA50"},
+            {"left": "SMA50", "operation": "greater", "right": "SMA150"},
+            {"left": "SMA150", "operation": "greater", "right": "SMA200"},
+            {"left": "Perf.6M", "operation": "greater", "right": 0},
+        ]
+        sort_by = "Perf.3M"
+    elif strategy == "pocket_pivot":
+        filters = [
+            *base_filters,
+            {"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
+            {"left": "close", "operation": "greater", "right": "SMA50"},
+            {"left": "close", "operation": "greater", "right": "SMA200"},
+            {"left": "change", "operation": "greater", "right": 0.5},
+            {"left": "relative_volume_10d_calc", "operation": "greater", "right": 0.8},
+        ]
+        sort_by = "relative_volume_10d_calc"
+    elif strategy == "n_pullback":
+        filters = [
+            *base_filters,
+            {"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
+            {"left": "close", "operation": "greater", "right": "SMA50"},
+            {"left": "SMA50", "operation": "greater", "right": "SMA200"},
+            {"left": "Perf.1M", "operation": "greater", "right": 2},
+        ]
+        sort_by = "Perf.1M"
+    elif strategy == "ep_htf_fresh":
+        filters = [
+            *base_filters,
+            {"left": "market_cap_basic", "operation": "greater", "right": 1_000_000_000},
+            {"left": "close", "operation": "greater", "right": "SMA50"},
+            {"left": "change", "operation": "greater", "right": 5.5},
+            {"left": "relative_volume_10d_calc", "operation": "greater", "right": 1.8},
+        ]
+        sort_by = "change"
+    elif strategy == "ep_htf":
+        filters = [
+            *base_filters,
+            {"left": "market_cap_basic", "operation": "greater", "right": 1_000_000_000},
+            {"left": "close", "operation": "greater", "right": "SMA50"},
+            {"left": "Perf.1M", "operation": "greater", "right": 8},
+        ]
+        sort_by = "Perf.1M"
+    elif strategy == "weekly_breakout":
+        filters = [
+            *base_filters,
+            {"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
+            {"left": "close", "operation": "greater", "right": "SMA50"},
+            {"left": "close", "operation": "greater", "right": "SMA200"},
+            {"left": "Perf.1M", "operation": "greater", "right": 0},
+            {"left": "Perf.6M", "operation": "greater", "right": -15},
+            {"left": "Perf.6M", "operation": "less", "right": 85},
+        ]
+        sort_by = "relative_volume_10d_calc"
+    else:
+        raise ValueError(f"不支持的美股选股策略：{strategy}")
 
     return {
         "filter": filters,
@@ -152,16 +227,8 @@ def build_tradingview_payload(strategy: str, limit: int) -> dict[str, Any]:
     }
 
 
-def fetch_tradingview_candidates(
-    strategy: str = DEFAULT_STRATEGY,
-    limit: int | None = None,
-    timeout: int = 15,
-) -> tuple[list[dict[str, Any]], int]:
-    """请求 TradingView 扫描接口并返回原始候选列表与总命中数。"""
-    scan_limit = limit or (
-        DEFAULT_STAGE2_SCAN_LIMIT if strategy == "stage2" else DEFAULT_LIVERMORE_LIMIT
-    )
-    payload = build_tradingview_payload(strategy=strategy, limit=scan_limit)
+def _post_tradingview_scan(payload: dict[str, Any], timeout: int = 15) -> tuple[list[dict[str, Any]], int]:
+    """执行单次 TradingView 扫描请求并解析候选行。"""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -212,6 +279,38 @@ def fetch_tradingview_candidates(
         rows.append(row)
 
     return rows, total_count
+
+
+def fetch_tradingview_candidates(
+    strategy: str = DEFAULT_STRATEGY,
+    limit: int | None = None,
+    timeout: int = 15,
+) -> tuple[list[dict[str, Any]], int]:
+    """请求 TradingView 扫描接口并返回原始候选列表与总命中数。"""
+    if strategy == "ep_htf":
+        # 合并“当日放量跳空新鲜 EP”与“近 1 月强势旗形池”，去重覆盖两阶段
+        fresh_rows, fresh_total = _post_tradingview_scan(
+            build_tradingview_payload("ep_htf_fresh", limit=min(120, limit or 120)),
+            timeout=timeout,
+        )
+        htf_rows, htf_total = _post_tradingview_scan(
+            build_tradingview_payload("ep_htf", limit=min(200, limit or 200)),
+            timeout=timeout,
+        )
+        seen: set[str] = set()
+        merged: list[dict[str, Any]] = []
+        for row in (*fresh_rows, *htf_rows):
+            sym = str(row.get("name") or "").strip().upper()
+            if not sym or sym in seen:
+                continue
+            seen.add(sym)
+            merged.append(row)
+        return merged, max(fresh_total + htf_total, len(merged))
+
+    default_lim = DEFAULT_LIVERMORE_LIMIT if strategy == "livermore" else DEFAULT_STAGE2_SCAN_LIMIT
+    scan_limit = limit or default_lim
+    payload = build_tradingview_payload(strategy=strategy, limit=scan_limit)
+    return _post_tradingview_scan(payload, timeout=timeout)
 
 
 def _to_float(val: Any, default: float | None = None) -> float | None:
@@ -369,13 +468,13 @@ def _count_sustained_ma_alignment(close_s: pd.Series) -> tuple[int, float | None
     return streak, dist_ma5_pct
 
 
-def verify_sma200_and_vcp_with_yfinance(
-    candidates: list[dict[str, Any]],
-    align_days: int = DEFAULT_ALIGN_DAYS,
+def fetch_yfinance_ohlcv_batch(
+    yf_tickers: list[str],
+    period: str = "18mo",
     log_callback: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
-) -> tuple[list[dict[str, Any]], int, int, int]:
-    """使用 yfinance 校验中长线斜率与连续多日 MA5/10/20/30 齐头向上，并补充 VCP 波动收敛/量能指标。"""
+) -> dict[str, pd.DataFrame]:
+    """批量拉取美股复权日线 OHLCV，带 30 分钟内存缓存以加速多策略连续切换。"""
     def _log(msg: str) -> None:
         if log_callback is not None:
             log_callback(msg)
@@ -384,67 +483,137 @@ def verify_sma200_and_vcp_with_yfinance(
 
     if yf is None:
         raise RuntimeError(
-            "未检测到 yfinance 库，无法校验均线斜率。\n"
-            "请先安装：pip install yfinance（或使用 --no-yf 跳过离线校验）。"
+            "未检测到 yfinance 库，无法执行日线/周线形态校验。\n"
+            "请先安装：pip install yfinance"
         )
-    if not candidates:
-        return [], 0, 0, 0
-
+    if not yf_tickers:
+        return {}
     if cancel_event is not None and cancel_event.is_set():
         raise ScreeningCancelled("任务已取消")
+
+    now = time.time()
+    result: dict[str, pd.DataFrame] = {}
+    missing: list[str] = []
+
+    with _YF_CACHE_LOCK:
+        for sym in dict.fromkeys(yf_tickers):
+            cached = _YF_OHLCV_CACHE.get((sym, period))
+            if cached is not None and (now - cached[0]) < YF_CACHE_TTL_SECONDS:
+                result[sym] = cached[1].copy()
+            else:
+                missing.append(sym)
+
+    if missing:
+        cache_note = f"（已命中缓存 {len(result)} 只）" if result else ""
+        _log(f"[yfinance 拉取] 正在批量下载 {len(missing)} 只美股近 {period} 复权日线{cache_note}...")
+        try:
+            hist = yf.download(
+                missing,
+                period=period,
+                progress=False,
+                auto_adjust=True,
+                threads=True,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"yfinance 拉取历史日线失败：{exc}") from exc
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScreeningCancelled("任务已取消")
+
+        if hist is not None and not hist.empty:
+            is_multi = isinstance(hist.columns, pd.MultiIndex)
+            fresh_cache: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
+            for sym in missing:
+                try:
+                    if is_multi:
+                        if sym not in hist["Close"].columns:
+                            continue
+                        sub = pd.DataFrame(
+                            {
+                                "open": hist["Open"][sym],
+                                "high": hist["High"][sym],
+                                "low": hist["Low"][sym],
+                                "close": hist["Close"][sym],
+                                "volume": hist["Volume"][sym],
+                            }
+                        )
+                    else:
+                        if len(missing) > 1:
+                            continue
+                        sub = pd.DataFrame(
+                            {
+                                "open": hist["Open"],
+                                "high": hist["High"],
+                                "low": hist["Low"],
+                                "close": hist["Close"],
+                                "volume": hist["Volume"],
+                            }
+                        )
+                    sub = sub.dropna()
+                    if sub.empty:
+                        continue
+                    sub = sub.reset_index()
+                    date_col = sub.columns[0]
+                    clean_df = pd.DataFrame(
+                        {
+                            "date": pd.to_datetime(sub[date_col]).dt.strftime("%Y-%m-%d"),
+                            "open": sub["open"].astype(float),
+                            "high": sub["high"].astype(float),
+                            "low": sub["low"].astype(float),
+                            "close": sub["close"].astype(float),
+                            "volume": sub["volume"].astype(float),
+                        }
+                    ).dropna()
+                    if not clean_df.empty:
+                        result[sym] = clean_df
+                        fresh_cache[(sym, period)] = (now, clean_df.copy())
+                except KeyError:
+                    continue
+
+            if fresh_cache:
+                with _YF_CACHE_LOCK:
+                    _YF_OHLCV_CACHE.update(fresh_cache)
+    else:
+        _log(f"[yfinance 缓存] 已全部命中本地缓存（{len(result)} 只），直接执行形态校验...")
+
+    return result
+
+
+def verify_sma200_and_vcp_with_yfinance(
+    candidates: list[dict[str, Any]],
+    align_days: int = DEFAULT_ALIGN_DAYS,
+    clean_chart_filter: bool = False,
+    log_callback: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[list[dict[str, Any]], int, int, int, int]:
+    """使用 yfinance 校验中长线斜率与连续多日 MA5/10/20/30 齐头向上，并补充 VCP 与画质指标。"""
+    if not candidates:
+        return [], 0, 0, 0, 0
 
     yf_map = {c["symbol"].replace(".", "-"): c for c in candidates}
-    yf_tickers = list(yf_map.keys())
-    _log(
-        f"[yfinance 校验] 正在拉取 {len(yf_tickers)} 只初筛标的近 18 个月日线，校验中长线斜率与近 {align_days} 日 MA5/10/20/30 齐头向上..."
+    ohlcv_map = fetch_yfinance_ohlcv_batch(
+        list(yf_map.keys()),
+        period="18mo",
+        log_callback=log_callback,
+        cancel_event=cancel_event,
     )
 
-    try:
-        hist = yf.download(
-            yf_tickers,
-            period="18mo",
-            progress=False,
-            auto_adjust=True,
-            threads=True,
-        )
-    except Exception as exc:
-        raise RuntimeError(f"yfinance 拉取历史日线失败：{exc}") from exc
-
-    if cancel_event is not None and cancel_event.is_set():
-        raise ScreeningCancelled("任务已取消")
-
-    if hist is None or hist.empty:
-        raise RuntimeError("yfinance 未返回有效历史行情数据，请检查网络后重试。")
-
-    # 兼容单只标的和多只标的两种返回结构
-    is_multi = isinstance(hist.columns, pd.MultiIndex)
     verified: list[dict[str, Any]] = []
     dropped_sma_not_rising = 0
     dropped_ma_chop = 0
     dropped_yf_missing = 0
+    dropped_chart_quality = 0
 
     for yf_sym, item in yf_map.items():
-        try:
-            if is_multi:
-                if yf_sym not in hist["Close"].columns:
-                    dropped_yf_missing += 1
-                    continue
-                close_s = hist["Close"][yf_sym].dropna()
-                high_s = hist["High"][yf_sym].dropna()
-                low_s = hist["Low"][yf_sym].dropna()
-                vol_s = hist["Volume"][yf_sym].dropna()
-            else:
-                close_s = hist["Close"].dropna()
-                high_s = hist["High"].dropna()
-                low_s = hist["Low"].dropna()
-                vol_s = hist["Volume"].dropna()
-        except KeyError:
+        kdf = ohlcv_map.get(yf_sym)
+        if kdf is None or len(kdf) < 225:
             dropped_yf_missing += 1
             continue
 
-        if len(close_s) < 225:
-            dropped_yf_missing += 1
-            continue
+        close_s = kdf["close"].astype(float)
+        high_s = kdf["high"].astype(float)
+        low_s = kdf["low"].astype(float)
+        vol_s = kdf["volume"].astype(float)
 
         # 1. 中长线上升趋势校验：SMA200 / SMA150 / SMA50 均处于抬升通道
         ok_200, sma200 = _is_sma_rising(close_s, 200, (5, 20), require_monotonic=True)
@@ -459,6 +628,11 @@ def verify_sma200_and_vcp_with_yfinance(
         aligned_days, dist_ma5_pct = _count_sustained_ma_alignment(close_s)
         if aligned_days < align_days or dist_ma5_pct is None or dist_ma5_pct < -2.0:
             dropped_ma_chop += 1
+            continue
+
+        quality = evaluate_chart_quality(kdf, market="us", strategy="stage2")
+        if clean_chart_filter and not quality["passed"]:
+            dropped_chart_quality += 1
             continue
 
         sma200_now = float(sma200.iloc[-1])
@@ -485,10 +659,12 @@ def verify_sma200_and_vcp_with_yfinance(
         enriched["sma200_1m_chg_pct"] = sma200_1m_chg_pct
         enriched["vol_contraction_ratio"] = contraction_ratio
         enriched["vol_5_30_ratio"] = vol_5_30_ratio
+        enriched["chart_quality_score"] = quality["chart_quality_score"]
+        enriched["overhead_supply_pct"] = quality["overhead_supply_pct"]
         enriched["pattern_tag"] = classify_stage2_pattern(enriched)
         verified.append(enriched)
 
-    return verified, dropped_sma_not_rising, dropped_ma_chop, dropped_yf_missing
+    return verified, dropped_sma_not_rising, dropped_ma_chop, dropped_yf_missing, dropped_chart_quality
 
 
 def classify_stage2_pattern(item: dict[str, Any]) -> str:
@@ -520,6 +696,7 @@ def filter_stage2_candidates(
     top_n: int | None,
     use_yfinance: bool = True,
     align_days: int = DEFAULT_ALIGN_DAYS,
+    clean_chart_filter: bool = False,
     log_callback: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
@@ -535,6 +712,7 @@ def filter_stage2_candidates(
         "drop_sma_slope": 0,
         "drop_ma_chop": 0,
         "drop_yf_missing": 0,
+        "drop_chart_quality": 0,
         "kept": 0,
     }
 
@@ -639,15 +817,17 @@ def filter_stage2_candidates(
 
     if use_yfinance and pre_filtered:
         pool_limit = max((top_n or DEFAULT_STAGE2_TOP_N) * 8, 250)
-        verified, drop_slope, drop_chop, drop_missing = verify_sma200_and_vcp_with_yfinance(
+        verified, drop_slope, drop_chop, drop_missing, drop_quality = verify_sma200_and_vcp_with_yfinance(
             pre_filtered[:pool_limit],
             align_days=align_days,
+            clean_chart_filter=clean_chart_filter,
             log_callback=log_callback,
             cancel_event=cancel_event,
         )
         stats["drop_sma_slope"] = drop_slope
         stats["drop_ma_chop"] = drop_chop
         stats["drop_yf_missing"] = drop_missing
+        stats["drop_chart_quality"] = drop_quality
         final_rows = verified
     else:
         final_rows = pre_filtered
@@ -656,6 +836,138 @@ def filter_stage2_candidates(
     df = pd.DataFrame(final_rows)
     if not df.empty:
         df = df.sort_values(by="rs_score", ascending=False).reset_index(drop=True)
+    return df, stats
+
+
+def filter_chart_strategy_candidates(
+    rows: list[dict[str, Any]],
+    strategy: str,
+    top_n: int | None = None,
+    clean_chart_filter: bool = True,
+    log_callback: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """美股 5 套纯图像形态策略统一筛选管线（TradingView 初筛 + yfinance OHLCV 精筛）。"""
+    stats: dict[str, int] = {
+        "raw": len(rows),
+        "blacklisted": 0,
+        "invalid_data": 0,
+        "drop_pre_filter": 0,
+        "drop_yf_missing": 0,
+        "drop_kline_short": 0,
+        "drop_trend_base": 0,
+        "drop_vcp_contraction": 0,
+        "drop_pocket_vol": 0,
+        "drop_n_pillar": 0,
+        "drop_n_pullback": 0,
+        "drop_ep_signal": 0,
+        "drop_weekly_base": 0,
+        "drop_weekly_breakout": 0,
+        "drop_chart_quality": 0,
+        "kept": 0,
+    }
+
+    pre_filtered: list[dict[str, Any]] = []
+    for row in rows:
+        ticker = str(row.get("name") or "").strip().upper()
+        if not ticker:
+            stats["invalid_data"] += 1
+            continue
+        if ticker in BLACKLIST_SYMBOLS:
+            stats["blacklisted"] += 1
+            continue
+
+        close_f = _to_float(row.get("close"))
+        change_f = _to_float(row.get("change"), 0.0)
+        hi52_f = _to_float(row.get("price_52_week_high"))
+        lo52_f = _to_float(row.get("price_52_week_low"))
+        avg_vol_f = _to_float(row.get("average_volume_30d_calc"), 0.0) or 0.0
+        mcap_f = _to_float(row.get("market_cap_basic"), 0.0) or 0.0
+
+        if close_f is None or close_f <= 0 or change_f is None:
+            stats["invalid_data"] += 1
+            continue
+
+        # 轻量前置初筛，提升 yfinance 批处理有效命中率
+        if strategy == "vcp":
+            if hi52_f and lo52_f and (close_f < lo52_f * 1.22 or close_f < hi52_f * 0.76):
+                stats["drop_pre_filter"] += 1
+                continue
+        elif strategy == "pocket_pivot":
+            if change_f < 0.8 or change_f > 16.0:
+                stats["drop_pre_filter"] += 1
+                continue
+        elif strategy == "n_pullback":
+            if change_f < -5.5 or change_f > 9.0:
+                stats["drop_pre_filter"] += 1
+                continue
+        elif strategy == "weekly_breakout":
+            if hi52_f and close_f < hi52_f * 0.78:
+                stats["drop_pre_filter"] += 1
+                continue
+
+        pre_filtered.append(
+            {
+                "symbol": ticker,
+                "longbridge_symbol": f"{ticker}.US",
+                "name": row.get("description") or "",
+                "exchange": row.get("exchange") or "",
+                "tv_change_pct": round(change_f, 2),
+                "avg_volume_30d": int(round(avg_vol_f)),
+                "market_cap_b": round(mcap_f / 1e9, 2),
+            }
+        )
+
+    if not pre_filtered:
+        return pd.DataFrame(), stats
+
+    pool_limit = max((top_n or DEFAULT_STAGE2_TOP_N) * 8, 220)
+    pool = pre_filtered[:pool_limit]
+    yf_map = {c["symbol"].replace(".", "-"): c for c in pool}
+    period = "2y" if strategy == "weekly_breakout" else "18mo"
+
+    ohlcv_map = fetch_yfinance_ohlcv_batch(
+        list(yf_map.keys()),
+        period=period,
+        log_callback=log_callback,
+        cancel_event=cancel_event,
+    )
+
+    kept_rows: list[dict[str, Any]] = []
+    for yf_sym, meta in yf_map.items():
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScreeningCancelled("任务已取消")
+        kdf = ohlcv_map.get(yf_sym)
+        if kdf is None or kdf.empty:
+            stats["drop_yf_missing"] += 1
+            continue
+
+        chart_res, reason = evaluate_chart_strategy(
+            strategy=strategy,
+            df=kdf,
+            market="us",
+            clean_chart_filter=clean_chart_filter,
+        )
+        if chart_res is None:
+            if reason in stats:
+                stats[reason] += 1
+            continue
+
+        row_item = {
+            "symbol": meta["symbol"],
+            "longbridge_symbol": meta["longbridge_symbol"],
+            "name": meta["name"],
+            "exchange": meta["exchange"],
+            **chart_res,
+            "avg_volume_30d": meta["avg_volume_30d"],
+            "market_cap_b": meta["market_cap_b"],
+        }
+        kept_rows.append(row_item)
+
+    stats["kept"] = len(kept_rows)
+    df = pd.DataFrame(kept_rows)
+    if not df.empty:
+        df = df.sort_values(by=["setup_score", "rs_score"], ascending=[False, False]).reset_index(drop=True)
     return df, stats
 
 
@@ -684,12 +996,13 @@ def save_and_preview_csv(
             "pct_from_52w_high",
             "sma200_1m_chg_pct",
             "relative_volume_10d",
+            "chart_quality_score",
             "pattern_tag",
             "stop_loss_7pct",
             "name",
         ]
         order_desc = "按 RS 相对强弱代理评分降序"
-    else:
+    elif strategy == "livermore":
         preview_cols = [
             "symbol",
             "exchange",
@@ -703,7 +1016,23 @@ def save_and_preview_csv(
             "name",
         ]
         order_desc = "按 10 日相对量能降序"
+    else:
+        preview_cols = [
+            "symbol",
+            "close",
+            "change_pct",
+            "setup_score",
+            "chart_quality_score",
+            "rs_score",
+            "relative_volume_10d",
+            "pattern_tag",
+            "stop_loss_struct",
+            "setup_detail",
+            "name",
+        ]
+        order_desc = "按形态综合评分降序"
 
+    preview_cols = [c for c in preview_cols if c in df.columns]
     preview_df = df[preview_cols].head(preview_count)
     print(f"\n[筛选结果预览] 前 {min(preview_count, len(df))} 条（{order_desc}）：")
     with pd.option_context(
@@ -976,9 +1305,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--strategy",
-        choices=("stage2", "livermore"),
+        choices=ALL_STRATEGIES,
         default=DEFAULT_STRATEGY,
-        help="选股策略：stage2（默认，《股票魔法师》第二阶段趋势模板）或 livermore（原放量波段筛选）",
+        help=(
+            "选股策略：stage2（第二阶段趋势模板）、livermore（放量波段）、"
+            "vcp（真·VCP波动收缩）、pocket_pivot（口袋支点+均线粘合）、"
+            "n_pullback（N字回踩二波）、ep_htf（EP跳空/高位旗形）、weekly_breakout（周线大底突破）"
+        ),
+    )
+    parser.add_argument(
+        "--no-clean-filter",
+        action="store_true",
+        help="关闭图像画质过滤（默认对 5 套纯图像形态策略开启，用于剔除满屏长上影/毛刺/重套牢）",
     )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
@@ -1048,29 +1386,27 @@ def main(argv: list[str] | None = None) -> int:
     dry_run = not args.sync
 
     if args.top is None:
-        effective_top = DEFAULT_STAGE2_TOP_N if args.strategy == "stage2" else None
+        effective_top = DEFAULT_STAGE2_TOP_N if args.strategy != "livermore" else None
     elif args.top == 0:
         effective_top = None
     else:
         effective_top = args.top
 
-    strategy_title = (
-        "《股票魔法师》第二阶段趋势模板（Stage 2）"
-        if args.strategy == "stage2"
-        else "利弗莫尔放量趋势（Livermore）"
-    )
+    strategy_title = f"美股 {STRATEGY_TITLES.get(args.strategy, args.strategy)}"
     print(f"========== 第一步：{strategy_title} 筛选 ==========")
     try:
         raw_rows, total_count = fetch_tradingview_candidates(strategy=args.strategy)
         print(
             f"[扫描完成] TradingView 符合初筛条件总数：{total_count}，本次拉取前 {len(raw_rows)} 条。"
         )
+        clean_filter = (not args.no_clean_filter) and (args.strategy in CHART_STRATEGIES)
         if args.strategy == "stage2":
             df, stats = filter_stage2_candidates(
                 raw_rows,
                 top_n=effective_top,
                 use_yfinance=not args.no_yf,
                 align_days=args.align_days,
+                clean_chart_filter=clean_filter,
             )
             print(
                 "[风控与趋势校验统计] "
@@ -1085,7 +1421,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"数据缺失剔除={stats['invalid_data'] + stats['drop_yf_missing']} | "
                 f"最终保留={stats['kept']}"
             )
-        else:
+        elif args.strategy == "livermore":
             df, stats = filter_livermore_candidates(raw_rows)
             print(
                 "[风控过滤统计] "
@@ -1094,6 +1430,29 @@ def main(argv: list[str] | None = None) -> int:
                 f"暴跌(<-2%)剔除={stats['drop_crash']} | "
                 f"暴涨脉冲(>25%)剔除={stats['drop_spike']} | "
                 f"数据缺失剔除={stats['invalid_data']} | "
+                f"最终保留={stats['kept']}"
+            )
+        else:
+            df, stats = filter_chart_strategy_candidates(
+                raw_rows,
+                strategy=args.strategy,
+                top_n=effective_top,
+                clean_chart_filter=clean_filter,
+            )
+            pattern_drops = (
+                stats["drop_vcp_contraction"]
+                + stats["drop_pocket_vol"]
+                + stats["drop_n_pillar"]
+                + stats["drop_n_pullback"]
+                + stats["drop_ep_signal"]
+                + stats["drop_weekly_base"]
+                + stats["drop_weekly_breakout"]
+            )
+            print(
+                "[图像形态精筛统计] "
+                f"原始={stats['raw']} | 黑名单={stats['blacklisted']} | 前置初筛淘汰={stats['drop_pre_filter']} | "
+                f"行情缺失={stats['drop_yf_missing'] + stats['drop_kline_short']} | 趋势底座不符={stats['drop_trend_base']} | "
+                f"形态未达标={pattern_drops} | 画质过滤淘汰={stats['drop_chart_quality']} | "
                 f"最终保留={stats['kept']}"
             )
 

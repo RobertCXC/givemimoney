@@ -8,19 +8,31 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react';
-import type { TaskStatus } from '../types/screener';
+import {
+  FALLBACK_STRATEGIES,
+  getStrategyShortName,
+  type StrategyInfo,
+  type TaskStatus,
+} from '../types/screener';
 
 interface TaskProgressBarProps {
   task: TaskStatus;
+  strategies?: StrategyInfo[];
   onDismiss?: () => void;
 }
 
-export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({ task, onDismiss }) => {
+export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({
+  task,
+  strategies = FALLBACK_STRATEGIES,
+  onDismiss,
+}) => {
   const [showLogs, setShowLogs] = useState(true);
 
   const isRunning = task.status === 'running';
   const isDone = task.status === 'completed';
   const isFailed = task.status === 'failed';
+  const isBatch = Boolean(task.is_batch || (task.strategies && task.strategies.length > 1));
+  const taskStrategies = task.strategies && task.strategies.length > 0 ? task.strategies : [task.strategy];
 
   const barColor = isRunning
     ? 'bg-brand'
@@ -29,6 +41,10 @@ export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({ task, onDismis
       : isFailed
         ? 'bg-crimson'
         : 'bg-ochre';
+
+  const titleLabel = isBatch
+    ? `批量选股 (${taskStrategies.length} 策略)`
+    : getStrategyShortName(task.strategy, strategies);
 
   return (
     <div className="rounded-xl bg-surface p-4 shadow-card transition-colors">
@@ -39,8 +55,7 @@ export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({ task, onDismis
           {isFailed && <AlertCircle className="w-4 h-4 text-crimson" />}
           {!isRunning && !isDone && !isFailed && <XCircle className="w-4 h-4 text-ochre" />}
           <span className="text-xs font-semibold text-ink">
-            {task.market === 'ashare' ? 'A 股' : '美股'} ·{' '}
-            {task.strategy === 'stage2' ? 'Stage 2' : 'Livermore'} — {task.stage}
+            {task.market === 'ashare' ? 'A 股' : '美股'} · {titleLabel} — {task.stage}
           </span>
         </div>
 
@@ -51,7 +66,8 @@ export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({ task, onDismis
             </span>
           )}
           <span>
-            命中 <strong className="text-brand font-semibold">{task.kept}</strong>
+            {isBatch ? '去重命中' : '命中'}{' '}
+            <strong className="text-brand font-semibold">{task.kept}</strong>
           </span>
           <span>
             耗时 <strong className="text-ink font-semibold">{task.elapsed_sec.toFixed(1)}s</strong>
@@ -79,6 +95,26 @@ export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({ task, onDismis
           )}
         </div>
       </div>
+
+      {/* Live Per-Strategy Hit Counts (for Batch Mode) */}
+      {isBatch && taskStrategies.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
+          {taskStrategies.map((sid) => {
+            const cnt = task.strategy_counts?.[sid] ?? 0;
+            return (
+              <span
+                key={sid}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-subtle text-[11px] text-ink-secondary"
+              >
+                <span className="font-medium text-ink">
+                  {getStrategyShortName(sid, strategies)}
+                </span>
+                <span className="font-mono tabular-nums text-ink-muted">{cnt} 只</span>
+              </span>
+            );
+          })}
+        </div>
+      )}
 
       {/* Progress Bar */}
       <div className="h-2 w-full rounded-full bg-subtle overflow-hidden">

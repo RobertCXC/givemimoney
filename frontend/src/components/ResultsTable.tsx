@@ -13,10 +13,18 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
-import type { ColorScheme, RunDetail, StockRow } from '../types/screener';
+import {
+  FALLBACK_STRATEGIES,
+  findStrategyInfo,
+  type ColorScheme,
+  type RunDetail,
+  type StockRow,
+  type StrategyInfo,
+} from '../types/screener';
 
 interface ResultsTableProps {
   run: RunDetail;
+  strategies?: StrategyInfo[];
   colorScheme: ColorScheme;
   onSelectStock: (stock: StockRow) => void;
   onOpenLongbridgeSync: () => void;
@@ -26,6 +34,8 @@ interface ResultsTableProps {
 type SortKey =
   | 'close'
   | 'change_pct'
+  | 'setup_score'
+  | 'chart_quality_score'
   | 'rs_score'
   | 'aligned_days'
   | 'pct_from_52w_high'
@@ -35,26 +45,47 @@ type SortKey =
 
 export const ResultsTable: React.FC<ResultsTableProps> = ({
   run,
+  strategies = FALLBACK_STRATEGIES,
   colorScheme,
   onSelectStock,
   onOpenLongbridgeSync,
   onAddStocksToTheme,
 }) => {
+  const strategyInfo = findStrategyInfo(run.strategy, strategies);
+  const hasSetupMetrics =
+    strategyInfo?.default_sort_key === 'setup_score' ||
+    run.results.some((r) => typeof r.setup_score === 'number');
+  const hasQualityMetrics = run.results.some((r) => typeof r.chart_quality_score === 'number');
+  const hasAlignedDays =
+    run.strategy === 'stage2' || run.results.some((r) => typeof r.aligned_days === 'number');
+  const hasRsMetrics =
+    strategyInfo?.has_rs_metrics ??
+    run.results.some((r) => typeof r.rs_score === 'number');
+  const hasStructStop = run.results.some((r) => typeof r.stop_loss_struct === 'number');
+
+  const defaultSortKey: SortKey = hasSetupMetrics
+    ? 'setup_score'
+    : strategyInfo?.default_sort_key === 'rs_score' || hasRsMetrics
+      ? 'rs_score'
+      : 'relative_volume_10d';
+
   const [search, setSearch] = useState('');
   const [selectedPattern, setSelectedPattern] = useState<string>('ALL');
   const [selectedBoard, setSelectedBoard] = useState<string>('ALL');
-  const [sortKey, setSortKey] = useState<SortKey>(
-    run.strategy === 'stage2' ? 'rs_score' : 'relative_volume_10d',
-  );
+  const [sortKey, setSortKey] = useState<SortKey>(defaultSortKey);
   const [sortAsc, setSortAsc] = useState(false);
   const [selectedCodes, setSelectedCodes] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     setSelectedCodes(new Set());
-  }, [run.id]);
+    setSelectedPattern('ALL');
+    setSelectedBoard('ALL');
+    setSortKey(defaultSortKey);
+    setSortAsc(false);
+  }, [run.id, defaultSortKey]);
 
   const isAshare = run.market === 'ashare';
-  const isStage2 = run.strategy === 'stage2';
+  const isStage2 = hasRsMetrics;
 
   // Pure text coloring only (no full-cell/pill color wash)
   const upColor = colorScheme === 'cn' ? 'text-crimson' : 'text-emerald';
@@ -306,6 +337,26 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                   涨跌幅 {renderSortIcon('change_pct')}
                 </span>
               </th>
+              {hasSetupMetrics && (
+                <th
+                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
+                  onClick={() => toggleSort('setup_score')}
+                >
+                  <span className="inline-flex items-center justify-end gap-1">
+                    形态评分 {renderSortIcon('setup_score')}
+                  </span>
+                </th>
+              )}
+              {hasQualityMetrics && (
+                <th
+                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
+                  onClick={() => toggleSort('chart_quality_score')}
+                >
+                  <span className="inline-flex items-center justify-end gap-1">
+                    画质 {renderSortIcon('chart_quality_score')}
+                  </span>
+                </th>
+              )}
               {isStage2 && (
                 <th
                   className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
@@ -316,7 +367,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                   </span>
                 </th>
               )}
-              {isStage2 && (
+              {hasAlignedDays && (
                 <th
                   className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                   onClick={() => toggleSort('aligned_days')}
@@ -361,14 +412,16 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                 </span>
               </th>
               <th className="py-3 px-3.5">形态标签</th>
-              <th className="py-3 px-3.5 text-right">7%止损价</th>
+              <th className="py-3 px-3.5 text-right">
+                {hasStructStop ? '结构止损' : '7%止损价'}
+              </th>
               <th className="py-3 px-3.5 text-center">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={15} className="py-12 text-center text-ink-muted">
+                <td colSpan={17} className="py-12 text-center text-ink-muted">
                   没有符合当前过滤条件的标的
                 </td>
               </tr>
@@ -418,12 +471,39 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                     <td className={`py-3 px-3.5 text-right font-mono font-medium tabular-nums ${chgClass}`}>
                       {chg > 0 ? `+${chg.toFixed(2)}%` : `${chg.toFixed(2)}%`}
                     </td>
+                    {hasSetupMetrics && (
+                      <td className="py-3 px-3.5 text-right font-mono font-semibold tabular-nums text-brand">
+                        {typeof row.setup_score === 'number' ? row.setup_score.toFixed(1) : '—'}
+                      </td>
+                    )}
+                    {hasQualityMetrics && (
+                      <td
+                        className={`py-3 px-3.5 text-right font-mono tabular-nums ${
+                          typeof row.chart_quality_score === 'number'
+                            ? row.chart_quality_score >= 78
+                              ? 'text-emerald font-medium'
+                              : row.chart_quality_score >= 60
+                                ? 'text-ink-secondary'
+                                : 'text-ochre'
+                            : 'text-ink-muted'
+                        }`}
+                        title={
+                          typeof row.overhead_supply_pct === 'number'
+                            ? `上方套牢占比 ${row.overhead_supply_pct.toFixed(0)}%`
+                            : undefined
+                        }
+                      >
+                        {typeof row.chart_quality_score === 'number'
+                          ? row.chart_quality_score.toFixed(0)
+                          : '—'}
+                      </td>
+                    )}
                     {isStage2 && (
                       <td className="py-3 px-3.5 text-right font-mono font-medium tabular-nums text-ink">
                         {typeof row.rs_score === 'number' ? row.rs_score.toFixed(1) : '—'}
                       </td>
                     )}
-                    {isStage2 && (
+                    {hasAlignedDays && (
                       <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary">
                         {typeof row.aligned_days === 'number' ? `${row.aligned_days}日` : '—'}
                       </td>
@@ -448,21 +528,46 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                     <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary">
                       {typeof mcap === 'number' ? mcap.toFixed(1) : '—'}
                     </td>
-                    <td className="py-3 px-3.5 whitespace-nowrap">
-                      {row.pattern_tag ? (
-                        <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium ${badgeClass}`}
-                        >
-                          {row.pattern_tag}
-                        </span>
-                      ) : (
-                        <span className="text-ink-muted">—</span>
-                      )}
+                    <td className="py-3 px-3.5">
+                      <div className="flex flex-col gap-0.5">
+                        {row.pattern_tag ? (
+                          <span
+                            className={`inline-flex items-center self-start whitespace-nowrap px-2.5 py-0.5 rounded-full text-[11px] font-medium ${badgeClass}`}
+                          >
+                            {row.pattern_tag}
+                          </span>
+                        ) : (
+                          <span className="text-ink-muted">—</span>
+                        )}
+                        {row.setup_detail && (
+                          <span
+                            className="text-[10px] text-ink-muted truncate max-w-[240px]"
+                            title={String(row.setup_detail)}
+                          >
+                            {String(row.setup_detail)}
+                          </span>
+                        )}
+                      </div>
                     </td>
-                    <td className="py-3 px-3.5 text-right font-mono tabular-nums text-crimson">
-                      {typeof row.stop_loss_7pct === 'number'
-                        ? row.stop_loss_7pct.toFixed(2)
-                        : '—'}
+                    <td className="py-3 px-3.5 text-right font-mono tabular-nums">
+                      {typeof row.stop_loss_struct === 'number' ? (
+                        <div className="leading-tight">
+                          <div className="text-crimson font-medium">
+                            {row.stop_loss_struct.toFixed(2)}
+                          </div>
+                          {typeof row.stop_loss_7pct === 'number' && (
+                            <div className="text-[10px] text-ink-muted">
+                              7%:{row.stop_loss_7pct.toFixed(2)}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-crimson">
+                          {typeof row.stop_loss_7pct === 'number'
+                            ? row.stop_loss_7pct.toFixed(2)
+                            : '—'}
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 px-3.5 text-center whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">

@@ -18,17 +18,22 @@ from fastapi.staticfiles import StaticFiles
 import livermore_sync
 from backend.db import Database, DEFAULT_DB_PATH, PROJECT_ROOT, UNSET
 from backend.schemas import (
+    BatchDetail,
+    BatchSummary,
     CharacterType,
+    CreateBatchRequest,
     CreateRunRequest,
     KlineResponse,
     LongbridgeStatusResponse,
     LongbridgeSyncRequest,
     LongbridgeSyncResponse,
+    MarketType,
     RecognitionType,
     RelevanceType,
     RunDetail,
     RunSummary,
     StockLookupResponse,
+    StrategyInfo,
     TaskStatusResponse,
     ThemeCreateRequest,
     ThemeImportRequest,
@@ -47,10 +52,12 @@ from backend.services.kline_service import get_kline_data
 from backend.services.longbridge_service import (
     get_longbridge_status,
     push_theme_to_longbridge,
+    sync_batch_to_longbridge,
     sync_run_to_longbridge,
 )
 from backend.services.quote_lookup_service import lookup_stock, normalize_symbol
 from backend.services.theme_import_service import parse_and_validate_themes
+from backend.strategies.registry import list_strategies as registry_list_strategies
 from backend.task_manager import TaskManager
 
 
@@ -91,6 +98,12 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
             "longbridge_configured": lb["configured"],
         }
 
+    @app.get("/api/strategies", response_model=list[StrategyInfo])
+    def list_strategies_endpoint(
+        market: MarketType | None = Query(default=None),
+    ) -> list[dict[str, object]]:
+        return [s.to_public_dict() for s in registry_list_strategies(market=market)]
+
     @app.get("/api/tasks/active", response_model=TaskStatusResponse | None)
     def get_active_task() -> dict[str, object] | None:
         return task_manager.get_active_task()
@@ -107,6 +120,99 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/batches", response_model=TaskStatusResponse, status_code=202)
+    def create_batch_task(req: CreateBatchRequest) -> dict[str, object]:
+        try:
+            return task_manager.start_batch_task(
+                market=req.market,
+                strategies=req.strategies,
+                ashare_params=req.ashare_params,
+                us_params=req.us_params,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/batches", response_model=list[BatchSummary])
+    def list_batches(
+        limit: int = Query(default=50, ge=1, le=200),
+        market: str | None = Query(default=None),
+    ) -> list[dict[str, object]]:
+        return db.list_batches(limit=limit, market=market)
+
+    @app.get("/api/batches/{batch_id}", response_model=BatchDetail)
+    def get_batch_detail(batch_id: int) -> dict[str, object]:
+        detail = db.get_batch_detail(batch_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="批量运行记录不存在")
+        return detail
+
+    @app.delete("/api/batches/{batch_id}")
+    def delete_batch(batch_id: int) -> dict[str, bool]:
+        deleted = db.delete_batch(batch_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="批量运行记录不存在")
+        return {"deleted": True}
+
+    @app.get("/api/batches/{batch_id}/export")
+    def export_batch(
+        batch_id: int,
+        fmt: str = Query(default="csv", alias="format", pattern="^(csv|codes)$"),
+        min_hits: int = Query(default=1, ge=1, le=50),
+    ) -> StreamingResponse:
+        detail = db.get_batch_detail(batch_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="批量运行记录不存在")
+
+        results = [
+            r
+            for r in (detail.get("resonance_results") or [])
+            if int(r.get("match_count") or 0) >= min_hits
+        ]
+        market = detail["market"]
+        suffix = f"_hits{min_hits}" if min_hits > 1 else ""
+
+        if fmt == "codes":
+            codes = [str(r.get("code") or r.get("symbol") or "") for r in results]
+            codes = [c for c in codes if c]
+            text = "\n".join(codes) + ("\n" if codes else "")
+            filename = f"{market}_batch{batch_id}{suffix}_codes.txt"
+            return StreamingResponse(
+                io.BytesIO(text.encode("utf-8")),
+                media_type="text/plain; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+
+        buf = io.StringIO()
+        if results:
+            flat_rows: list[dict[str, object]] = []
+            field_order: list[str] = []
+            seen_fields: set[str] = set()
+            for row in results:
+                flat: dict[str, object] = {}
+                for k, v in row.items():
+                    if k in ("strategy_patterns",):
+                        continue
+                    if isinstance(v, list):
+                        flat[k] = " | ".join(str(x) for x in v)
+                    else:
+                        flat[k] = v
+                    if k not in seen_fields:
+                        seen_fields.add(k)
+                        field_order.append(k)
+                flat_rows.append(flat)
+            writer = csv.DictWriter(buf, fieldnames=field_order)
+            writer.writeheader()
+            writer.writerows(flat_rows)
+        csv_bytes = buf.getvalue().encode("utf-8-sig")
+        filename = f"{market}_batch{batch_id}{suffix}_summary.csv"
+        return StreamingResponse(
+            io.BytesIO(csv_bytes),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.get("/api/tasks/{task_id}", response_model=TaskStatusResponse)
     def get_task_status(task_id: str) -> dict[str, object]:
@@ -212,9 +318,13 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
         )
 
     @app.get("/api/kline/{market}/{symbol}", response_model=KlineResponse)
-    def get_kline(market: str, symbol: str) -> dict[str, object]:
+    def get_kline(
+        market: str,
+        symbol: str,
+        interval: str = Query(default="daily", pattern="^(daily|weekly)$"),
+    ) -> dict[str, object]:
         try:
-            return get_kline_data(market=market, symbol=symbol)
+            return get_kline_data(market=market, symbol=symbol, interval=interval)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
@@ -226,6 +336,26 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
 
     @app.post("/api/longbridge/sync", response_model=LongbridgeSyncResponse)
     def longbridge_sync(req: LongbridgeSyncRequest) -> dict[str, object]:
+        if req.run_id is None and req.batch_id is None:
+            raise HTTPException(status_code=400, detail="请指定 run_id 或 batch_id")
+        if req.batch_id is not None:
+            batch_detail = db.get_batch_detail(req.batch_id)
+            if batch_detail is None:
+                raise HTTPException(status_code=404, detail="批量运行记录不存在")
+            try:
+                return sync_batch_to_longbridge(
+                    batch_detail=batch_detail,
+                    min_hits=req.min_hits,
+                    group_name=req.group_name,
+                    top_n=req.top_n,
+                    dry_run=req.dry_run,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        assert req.run_id is not None
         detail = db.get_run_detail(req.run_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="运行记录不存在")

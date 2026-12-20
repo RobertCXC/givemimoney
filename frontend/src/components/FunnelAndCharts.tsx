@@ -6,15 +6,24 @@ import {
   PATTERN_CHART_COLORS,
   UI_TOKENS,
 } from '../styles/tokens';
-import type { RunDetail } from '../types/screener';
+import {
+  FALLBACK_STRATEGIES,
+  getStrategyName,
+  type RunDetail,
+  type StrategyInfo,
+} from '../types/screener';
 
 interface FunnelAndChartsProps {
   run: RunDetail;
+  strategies?: StrategyInfo[];
 }
 
 const FALLBACK_CHART_PALETTE = ['#18181B', '#52525B', '#71717A', '#A1A1AA', '#D4D4D8'];
 
-export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({ run }) => {
+export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({
+  run,
+  strategies = FALLBACK_STRATEGIES,
+}) => {
   const [chartsOpen, setChartsOpen] = useState(true);
   const funnelRef = useRef<HTMLDivElement | null>(null);
   const patternRef = useRef<HTMLDivElement | null>(null);
@@ -246,7 +255,7 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({ run }) => {
             {topRs !== null ? topRs.toFixed(1) : '—'}
           </div>
           <div className="mt-1 text-[11px] text-ink-muted truncate">
-            策略：{run.strategy === 'stage2' ? 'Stage 2 趋势模板' : 'Livermore 放量波段'}
+            策略：{getStrategyName(run.strategy, strategies)}
           </div>
         </div>
 

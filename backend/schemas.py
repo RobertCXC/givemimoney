@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 
 MarketType = Literal["ashare", "us"]
-StrategyType = Literal["stage2", "livermore"]
+StrategyType = str
 ThemeMarketType = Literal["CN", "US"]
 RelevanceType = Literal["核心正宗", "产业链受益", "纯情绪蹭概念"]
 CharacterType = Literal["连板妖股", "趋势中军", "20cm弹性", "跟风老庄"]
@@ -23,9 +23,13 @@ class AShareRunParams(BaseModel):
     include_gem: bool = Field(default=True, description="是否包含创业板")
     include_star: bool = Field(default=True, description="是否包含科创板")
     scan_limit: int = Field(default=800, ge=0, le=5000, description="最多拉取K线的候选数（0表示不限）")
-    workers: int = Field(default=4, ge=1, le=16, description="并发线程数")
+    workers: int = Field(default=8, ge=1, le=16, description="并发线程数")
     top: int = Field(default=0, ge=0, le=1000, description="仅保留前 N 只（0 表示全部）")
     use_proxy: bool = Field(default=False, description="是否使用系统代理")
+    clean_chart_filter: bool = Field(
+        default=True,
+        description="是否开启画质过滤（剔除满屏长上影/宽幅毛刺/重套牢区）",
+    )
 
 
 class USRunParams(BaseModel):
@@ -33,10 +37,35 @@ class USRunParams(BaseModel):
     top: int = Field(default=30, ge=0, le=500, description="保留/同步前 N 只（0 表示全部）")
     align_days: int = Field(default=7, ge=1, le=60, description="MA5/10/20/30 连续齐头向上天数")
     use_yfinance: bool = Field(default=True, description="是否启用 yfinance 均线斜率与 VCP 校验")
+    clean_chart_filter: bool = Field(
+        default=True,
+        description="是否开启画质过滤（剔除满屏长上影/宽幅毛刺/重套牢区）",
+    )
+
+
+class StrategyInfo(BaseModel):
+    id: str
+    name: str
+    short_name: str
+    description: str
+    markets: list[MarketType]
+    category: str = "trend"
+    default_sort_key: str = "rs_score"
+    has_rs_metrics: bool = False
+    uses_align_days: bool = False
+    uses_yfinance: bool = False
+    order: int = 100
 
 
 class CreateRunRequest(BaseModel):
     market: MarketType
+    ashare_params: AShareRunParams | None = None
+    us_params: USRunParams | None = None
+
+
+class CreateBatchRequest(BaseModel):
+    market: MarketType
+    strategies: list[str] = Field(..., min_length=1, max_length=50)
     ashare_params: AShareRunParams | None = None
     us_params: USRunParams | None = None
 
@@ -57,6 +86,7 @@ class RunSummary(BaseModel):
     id: int
     market: MarketType
     strategy: StrategyType
+    batch_id: int | None = None
     status: str
     params: dict[str, Any]
     data_source: str | None = None
@@ -73,10 +103,41 @@ class RunDetail(RunSummary):
     results: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class BatchChildRunBrief(BaseModel):
+    id: int
+    strategy: StrategyType
+    status: str
+    result_count: int = 0
+    duration_sec: float = 0.0
+    error_message: str | None = None
+
+
+class BatchSummary(BaseModel):
+    id: int
+    market: MarketType
+    strategies: list[str] = Field(default_factory=list)
+    status: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    data_source: str | None = None
+    total_unique_count: int = 0
+    resonance_count: int = 0
+    duration_sec: float = 0.0
+    error_message: str | None = None
+    created_at: str
+    runs: list[BatchChildRunBrief] = Field(default_factory=list)
+
+
+class BatchDetail(BatchSummary):
+    run_details: list[RunDetail] = Field(default_factory=list)
+    resonance_results: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class TaskStatusResponse(BaseModel):
     task_id: str
     market: MarketType
     strategy: StrategyType
+    is_batch: bool = False
+    strategies: list[str] = Field(default_factory=list)
     status: Literal["running", "completed", "failed", "cancelled"]
     stage: str
     progress: float
@@ -85,6 +146,9 @@ class TaskStatusResponse(BaseModel):
     kept: int = 0
     elapsed_sec: float = 0.0
     run_id: int | None = None
+    batch_id: int | None = None
+    run_ids: list[int] = Field(default_factory=list)
+    strategy_counts: dict[str, int] = Field(default_factory=dict)
     error: str | None = None
     logs: list[str] = Field(default_factory=list)
 
@@ -106,6 +170,7 @@ class MaPoint(BaseModel):
 class KlineResponse(BaseModel):
     market: MarketType
     symbol: str
+    interval: Literal["daily", "weekly"] = "daily"
     source: str
     candles: list[CandlePoint]
     ma: dict[str, list[MaPoint]]
@@ -122,7 +187,9 @@ class LongbridgeStatusResponse(BaseModel):
 
 
 class LongbridgeSyncRequest(BaseModel):
-    run_id: int
+    run_id: int | None = None
+    batch_id: int | None = None
+    min_hits: int = Field(default=1, ge=1, le=50)
     group_name: str = Field(default="Livermore", min_length=1, max_length=64)
     top_n: int = Field(default=30, ge=0, le=500)
     dry_run: bool = True
