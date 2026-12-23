@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
+import { AppearanceBadge } from './AppearanceBadge';
 import {
   FALLBACK_STRATEGIES,
   findStrategyInfo,
@@ -27,11 +28,13 @@ interface ResultsTableProps {
   strategies?: StrategyInfo[];
   colorScheme: ColorScheme;
   onSelectStock: (stock: StockRow) => void;
+  onInspectAppearance?: (stock: StockRow) => void;
   onOpenLongbridgeSync: () => void;
   onAddStocksToTheme: (stocks: { symbol: string; name: string }[]) => void;
 }
 
 type SortKey =
+  | 'days_30d'
   | 'close'
   | 'change_pct'
   | 'setup_score'
@@ -43,11 +46,14 @@ type SortKey =
   | 'market_cap'
   | 'dist_sma10_pct';
 
+type AppearanceFilter = 'ALL' | 'FIRST' | '2' | '3' | '5';
+
 export const ResultsTable: React.FC<ResultsTableProps> = ({
   run,
   strategies = FALLBACK_STRATEGIES,
   colorScheme,
   onSelectStock,
+  onInspectAppearance,
   onOpenLongbridgeSync,
   onAddStocksToTheme,
 }) => {
@@ -72,6 +78,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   const [search, setSearch] = useState('');
   const [selectedPattern, setSelectedPattern] = useState<string>('ALL');
   const [selectedBoard, setSelectedBoard] = useState<string>('ALL');
+  const [appearanceFilter, setAppearanceFilter] = useState<AppearanceFilter>('ALL');
   const [sortKey, setSortKey] = useState<SortKey>(defaultSortKey);
   const [sortAsc, setSortAsc] = useState(false);
   const [selectedCodes, setSelectedCodes] = useState<Set<string>>(new Set());
@@ -80,6 +87,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     setSelectedCodes(new Set());
     setSelectedPattern('ALL');
     setSelectedBoard('ALL');
+    setAppearanceFilter('ALL');
     setSortKey(defaultSortKey);
     setSortAsc(false);
   }, [run.id, defaultSortKey]);
@@ -110,6 +118,13 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       if (selectedPattern !== 'ALL' && row.pattern_tag !== selectedPattern) return false;
       const boardVal = String((isAshare ? row.board : row.exchange) || '');
       if (selectedBoard !== 'ALL' && boardVal !== selectedBoard) return false;
+      if (appearanceFilter !== 'ALL') {
+        const days = row.appearance_30d?.days_30d ?? 0;
+        if (appearanceFilter === 'FIRST' && days !== 1) return false;
+        if (appearanceFilter === '2' && days < 2) return false;
+        if (appearanceFilter === '3' && days < 3) return false;
+        if (appearanceFilter === '5' && days < 5) return false;
+      }
       if (kw) {
         const code = String(row.code || row.symbol || '').toLowerCase();
         const name = String(row.name || '').toLowerCase();
@@ -119,6 +134,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     });
 
     const getVal = (row: StockRow, key: SortKey): number => {
+      if (key === 'days_30d') {
+        return row.appearance_30d?.days_30d ?? -1;
+      }
       if (key === 'market_cap') {
         const v = isAshare ? row.market_cap_yi : row.market_cap_b;
         return typeof v === 'number' ? v : -1e9;
@@ -129,9 +147,27 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 
     return [...list].sort((a, b) => {
       const diff = getVal(a, sortKey) - getVal(b, sortKey);
-      return sortAsc ? diff : -diff;
+      if (diff !== 0) return sortAsc ? diff : -diff;
+      if (sortKey === 'days_30d') {
+        const streakDiff = (b.appearance_30d?.streak_days ?? 0) - (a.appearance_30d?.streak_days ?? 0);
+        if (streakDiff !== 0) return streakDiff;
+        return (
+          (b.appearance_30d?.strategy_hits_30d ?? 0) -
+          (a.appearance_30d?.strategy_hits_30d ?? 0)
+        );
+      }
+      return 0;
     });
-  }, [run.results, search, selectedPattern, selectedBoard, sortKey, sortAsc, isAshare]);
+  }, [
+    run.results,
+    search,
+    selectedPattern,
+    selectedBoard,
+    appearanceFilter,
+    sortKey,
+    sortAsc,
+    isAshare,
+  ]);
 
   const filteredCodes = useMemo(
     () => filteredRows.map((r) => String(r.code || r.symbol || '')).filter(Boolean),
@@ -225,6 +261,20 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               ))}
             </select>
           )}
+
+          <select
+            value={appearanceFilter}
+            onChange={(e) => setAppearanceFilter(e.target.value as AppearanceFilter)}
+            title="按近 30 天去重上榜天数筛选"
+            aria-label="按近30天上榜天数筛选"
+            className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
+          >
+            <option value="ALL">30日频次：不限</option>
+            <option value="2">复现 &ge; 2 天</option>
+            <option value="3">常驻 &ge; 3 天</option>
+            <option value="5">高频 &ge; 5 天</option>
+            <option value="FIRST">仅首次上榜</option>
+          </select>
 
           {/* Pattern filter pills (low-saturation pastel capsules) */}
           <div className="flex flex-wrap items-center gap-1.5">
@@ -320,6 +370,15 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               </th>
               <th className="py-3 px-3.5">#</th>
               <th className="py-3 px-3.5">代码 / 名称</th>
+              <th
+                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
+                onClick={() => toggleSort('days_30d')}
+                title="近 30 天内出现在选股结果中的去重交易日数（越高频通常越可靠）"
+              >
+                <span className="inline-flex items-center justify-end gap-1">
+                  30日出现 {renderSortIcon('days_30d')}
+                </span>
+              </th>
               <th className="py-3 px-3.5">{isAshare ? '板块' : '交易所'}</th>
               <th
                 className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
@@ -421,7 +480,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={17} className="py-12 text-center text-ink-muted">
+                <td colSpan={18} className="py-12 text-center text-ink-muted">
                   没有符合当前过滤条件的标的
                 </td>
               </tr>
@@ -460,6 +519,12 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                       <div className="text-[11px] text-ink-secondary truncate max-w-[140px] leading-tight mt-0.5">
                         {row.name}
                       </div>
+                    </td>
+                    <td className="py-3 px-3.5 text-right">
+                      <AppearanceBadge
+                        stats={row.appearance_30d}
+                        onClick={onInspectAppearance ? () => onInspectAppearance(row) : undefined}
+                      />
                     </td>
                     <td className="py-3 px-3.5 text-ink-secondary whitespace-nowrap">
                       {String((isAshare ? row.board : row.exchange) || '—')}

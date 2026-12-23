@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
+import { AppearanceBadge } from './AppearanceBadge';
 import {
   FALLBACK_STRATEGIES,
   getStrategyName,
@@ -38,6 +39,7 @@ interface BatchDashboardProps {
   activeTab: 'resonance' | number;
   onActiveTabChange: (tab: 'resonance' | number) => void;
   onSelectStock: (stock: StockRow) => void;
+  onInspectAppearance?: (stock: StockRow, asOf?: string) => void;
   onOpenLongbridgeSyncForRun: (run: RunDetail) => void;
   onOpenLongbridgeSyncForBatch: (minHits: number) => void;
   onAddStocksToTheme: (stocks: { symbol: string; name: string }[]) => void;
@@ -45,12 +47,15 @@ interface BatchDashboardProps {
 
 type ResonanceSortKey =
   | 'match_count'
+  | 'days_30d'
   | 'close'
   | 'change_pct'
   | 'rs_score'
   | 'relative_volume_10d'
   | 'dist_sma10_pct'
   | 'market_cap';
+
+type AppearanceFilter = 'ALL' | 'FIRST' | '2' | '3' | '5';
 
 export const BatchDashboard: React.FC<BatchDashboardProps> = ({
   batch,
@@ -59,12 +64,14 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
   activeTab,
   onActiveTabChange,
   onSelectStock,
+  onInspectAppearance,
   onOpenLongbridgeSyncForRun,
   onOpenLongbridgeSyncForBatch,
   onAddStocksToTheme,
 }) => {
   const [search, setSearch] = useState('');
   const [minHits, setMinHits] = useState<number>(1);
+  const [appearanceFilter, setAppearanceFilter] = useState<AppearanceFilter>('ALL');
   const [filterStrategy, setFilterStrategy] = useState<string>('ALL');
   const [selectedBoard, setSelectedBoard] = useState<string>('ALL');
   const [sortKey, setSortKey] = useState<ResonanceSortKey>('match_count');
@@ -74,6 +81,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
   useEffect(() => {
     setSelectedCodes(new Set());
     setMinHits(1);
+    setAppearanceFilter('ALL');
     setFilterStrategy('ALL');
     setSelectedBoard('ALL');
     setSearch('');
@@ -135,6 +143,13 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
     const kw = search.trim().toLowerCase();
     const list = batch.resonance_results.filter((row) => {
       if (row.match_count < minHits) return false;
+      if (appearanceFilter !== 'ALL') {
+        const days = row.appearance_30d?.days_30d ?? 0;
+        if (appearanceFilter === 'FIRST' && days !== 1) return false;
+        if (appearanceFilter === '2' && days < 2) return false;
+        if (appearanceFilter === '3' && days < 3) return false;
+        if (appearanceFilter === '5' && days < 5) return false;
+      }
       if (filterStrategy !== 'ALL' && !row.matched_strategies.includes(filterStrategy)) {
         return false;
       }
@@ -156,6 +171,9 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       if (key === 'match_count') {
         return row.match_count;
       }
+      if (key === 'days_30d') {
+        return row.appearance_30d?.days_30d ?? -1;
+      }
       const v = row[key];
       return typeof v === 'number' ? v : -1e9;
     };
@@ -163,14 +181,30 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
     return [...list].sort((a, b) => {
       const diff = getVal(a, sortKey) - getVal(b, sortKey);
       if (diff !== 0) return sortAsc ? diff : -diff;
-      // Tie-breaker: higher match_count then higher RS then higher rel_vol
+      // Tie-breaker: higher days_30d/streak then higher match_count then higher RS then higher rel_vol
+      const daysDiff = (b.appearance_30d?.days_30d ?? 0) - (a.appearance_30d?.days_30d ?? 0);
+      if (sortKey === 'days_30d') {
+        const streakDiff = (b.appearance_30d?.streak_days ?? 0) - (a.appearance_30d?.streak_days ?? 0);
+        if (streakDiff !== 0) return streakDiff;
+      }
       const hitDiff = b.match_count - a.match_count;
       if (hitDiff !== 0) return hitDiff;
+      if (daysDiff !== 0) return daysDiff;
       const rsDiff = (Number(b.rs_score ?? -1e9) - Number(a.rs_score ?? -1e9));
       if (rsDiff !== 0) return rsDiff;
       return Number(b.relative_volume_10d ?? -1e9) - Number(a.relative_volume_10d ?? -1e9);
     });
-  }, [batch.resonance_results, minHits, filterStrategy, selectedBoard, search, sortKey, sortAsc, isAshare]);
+  }, [
+    batch.resonance_results,
+    minHits,
+    appearanceFilter,
+    filterStrategy,
+    selectedBoard,
+    search,
+    sortKey,
+    sortAsc,
+    isAshare,
+  ]);
 
   const filteredCodes = useMemo(
     () => filteredRows.map((r) => String(r.code || r.symbol || '')).filter(Boolean),
@@ -445,6 +479,20 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                     </select>
                   )}
 
+                  <select
+                    value={appearanceFilter}
+                    onChange={(e) => setAppearanceFilter(e.target.value as AppearanceFilter)}
+                    title="按近 30 天去重上榜天数筛选"
+                    aria-label="按近30天上榜天数筛选"
+                    className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
+                  >
+                    <option value="ALL">30日频次：不限</option>
+                    <option value="2">复现 &ge; 2 天</option>
+                    <option value="3">常驻 &ge; 3 天</option>
+                    <option value="5">高频 &ge; 5 天</option>
+                    <option value="FIRST">仅首次上榜</option>
+                  </select>
+
                   {/* Hit Count Threshold Filter Pills */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {hitThresholdCounts.map((item) => {
@@ -516,36 +564,45 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
               </div>
 
               {/* Filter by Specific Strategy */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-ink-muted mr-1">包含策略：</span>
-                <button
-                  type="button"
-                  onClick={() => setFilterStrategy('ALL')}
-                  className={`px-2.5 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer ${
-                    filterStrategy === 'ALL'
-                      ? 'bg-brand-tint text-ink font-semibold border border-brand-border'
-                      : 'text-ink-secondary hover:text-ink hover:bg-subtle'
-                  }`}
-                >
-                  不限
-                </button>
-                {batch.strategies.map((sid) => {
-                  const active = filterStrategy === sid;
-                  return (
-                    <button
-                      key={sid}
-                      type="button"
-                      onClick={() => setFilterStrategy(active ? 'ALL' : sid)}
-                      className={`px-2.5 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-brand-tint text-ink font-semibold border border-brand-border'
-                          : 'text-ink-secondary hover:text-ink hover:bg-subtle'
-                      }`}
-                    >
-                      {getStrategyShortName(sid, strategies)}
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-ink-muted mr-1">包含策略：</span>
+                  <button
+                    type="button"
+                    onClick={() => setFilterStrategy('ALL')}
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer ${
+                      filterStrategy === 'ALL'
+                        ? 'bg-brand-tint text-ink font-semibold border border-brand-border'
+                        : 'text-ink-secondary hover:text-ink hover:bg-subtle'
+                    }`}
+                  >
+                    不限
+                  </button>
+                  {batch.strategies.map((sid) => {
+                    const active = filterStrategy === sid;
+                    return (
+                      <button
+                        key={sid}
+                        type="button"
+                        onClick={() => setFilterStrategy(active ? 'ALL' : sid)}
+                        className={`px-2.5 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-brand-tint text-ink font-semibold border border-brand-border'
+                            : 'text-ink-secondary hover:text-ink hover:bg-subtle'
+                        }`}
+                      >
+                        {getStrategyShortName(sid, strategies)}
+                      </button>
+                    );
+                  })}
+                </div>
+                {batch.appearance_meta && (
+                  <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+                    30日窗口 {batch.appearance_meta.window_start.slice(5)} ~{' '}
+                    {batch.appearance_meta.window_end.slice(5)} · 共{' '}
+                    {batch.appearance_meta.observed_days_30d} 个选股日
+                  </span>
+                )}
               </div>
             </div>
 
@@ -572,6 +629,15 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                     >
                       <span className="inline-flex items-center gap-1">
                         命中策略 {renderSortIcon('match_count')}
+                      </span>
+                    </th>
+                    <th
+                      className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
+                      onClick={() => toggleSort('days_30d')}
+                      title="近 30 天内出现在选股结果中的去重交易日数（越高频通常越可靠）"
+                    >
+                      <span className="inline-flex items-center justify-end gap-1">
+                        30日出现 {renderSortIcon('days_30d')}
                       </span>
                     </th>
                     <th className="py-3 px-3.5">{isAshare ? '板块' : '交易所'}</th>
@@ -633,7 +699,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                 <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
                   {filteredRows.length === 0 ? (
                     <tr>
-                      <td colSpan={14} className="py-12 text-center text-ink-muted">
+                      <td colSpan={15} className="py-12 text-center text-ink-muted">
                         {minHits >= 2
                           ? '本批次暂无同时命中多个策略的共振标的，可点击「全部去重」查看全部结果'
                           : '没有符合当前过滤条件的标的'}
@@ -702,6 +768,16 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                                 </span>
                               ))}
                             </div>
+                          </td>
+                          <td className="py-3 px-3.5 text-right">
+                            <AppearanceBadge
+                              stats={row.appearance_30d}
+                              onClick={
+                                onInspectAppearance
+                                  ? () => onInspectAppearance(row, batch.created_at)
+                                  : undefined
+                              }
+                            />
                           </td>
                           <td className="py-3 px-3.5 text-ink-secondary whitespace-nowrap">
                             {String((isAshare ? row.board : row.exchange) || '—')}
@@ -804,6 +880,11 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
             strategies={strategies}
             colorScheme={colorScheme}
             onSelectStock={onSelectStock}
+            onInspectAppearance={
+              onInspectAppearance
+                ? (stock) => onInspectAppearance(stock, activeChildRun.created_at)
+                : undefined
+            }
             onOpenLongbridgeSync={() => onOpenLongbridgeSyncForRun(activeChildRun)}
             onAddStocksToTheme={onAddStocksToTheme}
           />

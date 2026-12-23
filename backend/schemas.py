@@ -96,7 +96,60 @@ class RunSummary(BaseModel):
     created_at: str
 
 
+class AppearanceStats(BaseModel):
+    days_30d: int = 0
+    observed_days_30d: int = 0
+    sessions_30d: int = 0
+    observed_sessions_30d: int = 0
+    strategy_hits_30d: int = 0
+    distinct_strategies_30d: int = 0
+    strategies_30d: list[str] = Field(default_factory=list)
+    streak_days: int = 0
+    first_seen: str | None = None
+    last_seen: str | None = None
+    is_first_appearance: bool = False
+    window_start: str
+    window_end: str
+    window_days: int = 30
+
+
+class AppearanceMeta(BaseModel):
+    market: MarketType
+    window_days: int = 30
+    window_start: str
+    window_end: str
+    observed_days_30d: int = 0
+    observed_sessions_30d: int = 0
+
+
+class AppearanceRunEntry(BaseModel):
+    date: str
+    run_id: int
+    batch_id: int | None = None
+    strategy: str
+    pattern_tag: str = ""
+    close: float | None = None
+    change_pct: float | None = None
+    rs_score: float | None = None
+    created_at: str
+
+
+class AppearanceDayEntry(BaseModel):
+    date: str
+    strategies: list[str] = Field(default_factory=list)
+    pattern_tags: list[str] = Field(default_factory=list)
+    runs: list[AppearanceRunEntry] = Field(default_factory=list)
+
+
+class StockAppearanceHistoryResponse(BaseModel):
+    market: MarketType
+    symbol: str
+    summary: AppearanceStats
+    daily_history: list[AppearanceDayEntry] = Field(default_factory=list)
+
+
 class RunDetail(RunSummary):
+    appearance_meta: AppearanceMeta | None = None
     stats: dict[str, Any] = Field(default_factory=dict)
     funnel_steps: list[FunnelStep] = Field(default_factory=list)
     pattern_counts: list[PatternCount] = Field(default_factory=list)
@@ -128,6 +181,7 @@ class BatchSummary(BaseModel):
 
 
 class BatchDetail(BatchSummary):
+    appearance_meta: AppearanceMeta | None = None
     run_details: list[RunDetail] = Field(default_factory=list)
     resonance_results: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -286,6 +340,7 @@ class ThemeStockItem(BaseModel):
     updated_at: str
     eastmoney_url: str | None = None
     other_themes: list[ThemeRefItem] = Field(default_factory=list)
+    appearance_30d: AppearanceStats | None = None
 
 
 class ThemeStockBatchCreateResponse(BaseModel):

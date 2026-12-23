@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createChart, ColorType, LineStyle } from 'lightweight-charts';
-import { AlertCircle, Loader2, X } from 'lucide-react';
+import { AlertCircle, CalendarDays, Loader2, X } from 'lucide-react';
 import { api } from '../api/client';
 import {
   KLINE_MA_CONFIG,
@@ -9,25 +9,31 @@ import {
   WEEKLY_KLINE_MA_CONFIG,
 } from '../styles/tokens';
 import type {
+  AppearanceStats,
   ColorScheme,
   KlineIntervalType,
   KlineResponse,
   MarketType,
   StockRow,
 } from '../types/screener';
+import { getAppearanceBadgeTone } from './AppearanceBadge';
 
 interface KlineModalProps {
   market: MarketType;
   stock: StockRow;
+  asOf?: string;
   colorScheme: ColorScheme;
   onClose: () => void;
+  onInspectAppearance?: () => void;
 }
 
 export const KlineModal: React.FC<KlineModalProps> = ({
   market,
   stock,
+  asOf,
   colorScheme,
   onClose,
+  onInspectAppearance,
 }) => {
   const symbol = String(stock.code || stock.symbol || '');
   const defaultInterval: KlineIntervalType = String(stock.pattern_tag || '').startsWith('周线')
@@ -44,6 +50,24 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   const [enabledWeeklyMa, setEnabledWeeklyMa] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(WEEKLY_KLINE_MA_CONFIG.map((m) => [m.key, m.defaultOn])),
   );
+  const [fetchedAppearance, setFetchedAppearance] = useState<AppearanceStats | null>(null);
+  const appearanceStats = stock.appearance_30d ?? fetchedAppearance;
+
+  useEffect(() => {
+    if (stock.appearance_30d) return;
+    let active = true;
+    api
+      .getStockAppearances(market, symbol, asOf, 30)
+      .then((res) => {
+        if (active) setFetchedAppearance(res.summary);
+      })
+      .catch(() => {
+        // non-blocking enrichment
+      });
+    return () => {
+      active = false;
+    };
+  }, [market, symbol, asOf, stock.appearance_30d]);
 
   const maConfig = interval === 'weekly' ? WEEKLY_KLINE_MA_CONFIG : KLINE_MA_CONFIG;
   const enabledMa = interval === 'weekly' ? enabledWeeklyMa : enabledDailyMa;
@@ -338,6 +362,22 @@ export const KlineModal: React.FC<KlineModalProps> = ({
                 : stock.stop_loss_7pct}
             </strong>
           </span>
+          {appearanceStats && appearanceStats.days_30d > 0 && (
+            <button
+              type="button"
+              onClick={onInspectAppearance}
+              title={`近 30 天去重上榜 ${appearanceStats.days_30d} 天 · 累计 ${appearanceStats.strategy_hits_30d} 策略次（点击查看明细）`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums transition-opacity hover:opacity-90 ${getAppearanceBadgeTone(appearanceStats.days_30d)} ${onInspectAppearance ? 'cursor-pointer' : 'cursor-default'}`}
+            >
+              <CalendarDays className="w-3 h-3" />
+              30日 {appearanceStats.days_30d}
+              {appearanceStats.observed_days_30d > 0
+                ? `/${appearanceStats.observed_days_30d}`
+                : ''}
+              天
+              {appearanceStats.streak_days >= 2 ? ` · 连${appearanceStats.streak_days}` : ''}
+            </button>
+          )}
           {stock.setup_detail && (
             <span className="font-sans text-[11px] text-ink-secondary">
               {String(stock.setup_detail)}

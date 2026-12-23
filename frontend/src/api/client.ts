@@ -11,6 +11,7 @@ import type {
   RelevanceType,
   RunDetail,
   RunSummary,
+  StockAppearanceHistoryResponse,
   StockLookupResponse,
   StrategyInfo,
   TaskStatus,
@@ -166,6 +167,21 @@ export const api = {
   lookupStock: (symbol: string, market: ThemeMarketType) => {
     const qs = new URLSearchParams({ symbol, market });
     return apiFetch<StockLookupResponse>(`/api/stocks/lookup?${qs.toString()}`);
+  },
+
+  getStockAppearances: (
+    market: MarketType | ThemeMarketType,
+    symbol: string,
+    asOf?: string,
+    days = 30,
+  ) => {
+    const qs = new URLSearchParams({
+      market,
+      symbol,
+      days: String(days),
+    });
+    if (asOf) qs.set('as_of', asOf);
+    return apiFetch<StockAppearanceHistoryResponse>(`/api/stocks/appearances?${qs.toString()}`);
   },
 
   listThemes: (market?: ThemeMarketType, includeArchived = false) => {

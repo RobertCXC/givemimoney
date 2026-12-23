@@ -184,6 +184,58 @@ export interface RunSummary {
   created_at: string;
 }
 
+export interface AppearanceStats {
+  days_30d: number;
+  observed_days_30d: number;
+  sessions_30d: number;
+  observed_sessions_30d: number;
+  strategy_hits_30d: number;
+  distinct_strategies_30d: number;
+  strategies_30d: string[];
+  streak_days: number;
+  first_seen: string | null;
+  last_seen: string | null;
+  is_first_appearance: boolean;
+  window_start: string;
+  window_end: string;
+  window_days: number;
+}
+
+export interface AppearanceMeta {
+  market: MarketType;
+  window_days: number;
+  window_start: string;
+  window_end: string;
+  observed_days_30d: number;
+  observed_sessions_30d: number;
+}
+
+export interface AppearanceRunEntry {
+  date: string;
+  run_id: number;
+  batch_id: number | null;
+  strategy: string;
+  pattern_tag: string;
+  close: number | null;
+  change_pct: number | null;
+  rs_score: number | null;
+  created_at: string;
+}
+
+export interface AppearanceDayEntry {
+  date: string;
+  strategies: string[];
+  pattern_tags: string[];
+  runs: AppearanceRunEntry[];
+}
+
+export interface StockAppearanceHistoryResponse {
+  market: MarketType;
+  symbol: string;
+  summary: AppearanceStats;
+  daily_history: AppearanceDayEntry[];
+}
+
 export interface StockRow {
   code?: string;
   symbol?: string;
@@ -225,10 +277,12 @@ export interface StockRow {
   setup_detail?: string | null;
   pattern_tag: string;
   stop_loss_7pct: number;
+  appearance_30d?: AppearanceStats | null;
   [key: string]: unknown;
 }
 
 export interface RunDetail extends RunSummary {
+  appearance_meta?: AppearanceMeta | null;
   stats: Record<string, unknown>;
   funnel_steps: FunnelStep[];
   pattern_counts: PatternCount[];
@@ -270,6 +324,7 @@ export interface ResonanceStockRow extends StockRow {
 }
 
 export interface BatchDetail extends BatchSummary {
+  appearance_meta?: AppearanceMeta | null;
   run_details: RunDetail[];
   resonance_results: ResonanceStockRow[];
 }
@@ -423,6 +478,7 @@ export interface ThemeStockItem {
   updated_at: string;
   eastmoney_url: string | null;
   other_themes: ThemeRefItem[];
+  appearance_30d?: AppearanceStats | null;
 }
 
 export interface ThemeStockBatchItem {

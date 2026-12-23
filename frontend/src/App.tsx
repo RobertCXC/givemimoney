@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BarChart3, Layers, Radar, TrendingUp } from 'lucide-react';
 import { api } from './api/client';
 import { AddToThemeModal, type PendingThemeStock } from './components/AddToThemeModal';
+import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
 import { BatchDashboard } from './components/BatchDashboard';
 import { FunnelAndCharts } from './components/FunnelAndCharts';
 import { HistorySidebar, type HistorySelection } from './components/HistorySidebar';
@@ -87,6 +88,14 @@ export const App: React.FC = () => {
   const [klineTarget, setKlineTarget] = useState<{
     market: MarketType;
     stock: StockRow;
+    asOf?: string;
+  } | null>(null);
+  const [appearanceTarget, setAppearanceTarget] = useState<{
+    market: MarketType | ThemeMarketType;
+    symbol: string;
+    name: string;
+    asOf?: string;
+    stock?: StockRow;
   } | null>(null);
   const [longbridgeTarget, setLongbridgeTarget] = useState<
     | { kind: 'run'; run: RunDetail }
@@ -414,6 +423,13 @@ export const App: React.FC = () => {
         <ThemeReviewWorkspace
           initialTarget={themeTarget}
           onConsumeInitialTarget={() => setThemeTarget(null)}
+          onInspectAppearance={(target) =>
+            setAppearanceTarget({
+              market: target.market,
+              symbol: target.symbol,
+              name: target.name,
+            })
+          }
         />
       ) : (
         <div className="flex-1 flex overflow-hidden">
@@ -478,7 +494,20 @@ export const App: React.FC = () => {
                   activeTab={batchActiveTab}
                   onActiveTabChange={setBatchActiveTab}
                   onSelectStock={(stock) =>
-                    setKlineTarget({ market: batchDetail.market, stock })
+                    setKlineTarget({
+                      market: batchDetail.market,
+                      stock,
+                      asOf: batchDetail.created_at,
+                    })
+                  }
+                  onInspectAppearance={(stock, asOf) =>
+                    setAppearanceTarget({
+                      market: batchDetail.market,
+                      symbol: String(stock.code || stock.symbol || ''),
+                      name: String(stock.name || ''),
+                      asOf: asOf || batchDetail.created_at,
+                      stock,
+                    })
                   }
                   onOpenLongbridgeSyncForRun={(childRun) =>
                     setLongbridgeTarget({ kind: 'run', run: childRun })
@@ -516,7 +545,20 @@ export const App: React.FC = () => {
                     strategies={strategies}
                     colorScheme={colorScheme}
                     onSelectStock={(stock) =>
-                      setKlineTarget({ market: runDetail.market, stock })
+                      setKlineTarget({
+                        market: runDetail.market,
+                        stock,
+                        asOf: runDetail.created_at,
+                      })
+                    }
+                    onInspectAppearance={(stock) =>
+                      setAppearanceTarget({
+                        market: runDetail.market,
+                        symbol: String(stock.code || stock.symbol || ''),
+                        name: String(stock.name || ''),
+                        asOf: runDetail.created_at,
+                        stock,
+                      })
                     }
                     onOpenLongbridgeSync={() =>
                       setLongbridgeTarget({ kind: 'run', run: runDetail })
@@ -548,8 +590,48 @@ export const App: React.FC = () => {
         <KlineModal
           market={klineTarget.market}
           stock={klineTarget.stock}
+          asOf={klineTarget.asOf}
           colorScheme={colorScheme}
           onClose={() => setKlineTarget(null)}
+          onInspectAppearance={() => {
+            const current = klineTarget;
+            setKlineTarget(null);
+            setAppearanceTarget({
+              market: current.market,
+              symbol: String(current.stock.code || current.stock.symbol || ''),
+              name: String(current.stock.name || ''),
+              asOf: current.asOf,
+              stock: current.stock,
+            });
+          }}
+        />
+      )}
+
+      {/* 30-Day Appearance History Modal */}
+      {appearanceTarget && (
+        <AppearanceHistoryModal
+          market={appearanceTarget.market}
+          symbol={appearanceTarget.symbol}
+          name={appearanceTarget.name}
+          asOf={appearanceTarget.asOf}
+          strategies={strategies}
+          colorScheme={colorScheme}
+          onClose={() => setAppearanceTarget(null)}
+          onOpenKline={
+            appearanceTarget.stock
+              ? () => {
+                  const mkt: MarketType =
+                    appearanceTarget.market === 'CN' || appearanceTarget.market === 'ashare'
+                      ? 'ashare'
+                      : 'us';
+                  setKlineTarget({
+                    market: mkt,
+                    stock: appearanceTarget.stock!,
+                    asOf: appearanceTarget.asOf,
+                  });
+                }
+              : undefined
+          }
         />
       )}
 

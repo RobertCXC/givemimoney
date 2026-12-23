@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { AppearanceBadge } from './AppearanceBadge';
 import { ThemeImportModal } from './ThemeImportModal';
 import { ThemeMindMap } from './ThemeMindMap';
 import {
@@ -43,6 +44,11 @@ import {
 interface ThemeReviewWorkspaceProps {
   initialTarget?: { market: ThemeMarketType; themeId: number } | null;
   onConsumeInitialTarget?: () => void;
+  onInspectAppearance?: (target: {
+    market: ThemeMarketType;
+    symbol: string;
+    name: string;
+  }) => void;
 }
 
 function formatDateTime(iso: string): string {
@@ -82,6 +88,7 @@ const RECOGNITION_STYLE: Record<RecognitionType, string> = {
 export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   initialTarget,
   onConsumeInitialTarget,
+  onInspectAppearance,
 }) => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [market, setMarket] = useState<ThemeMarketType>(initialTarget?.market ?? 'CN');
@@ -1164,6 +1171,12 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
                         <th className="py-3 px-3.5">#</th>
                         <th className="py-3 px-3.5">代码 / 名称</th>
+                        <th
+                          className="py-3 px-3.5 text-right whitespace-nowrap"
+                          title="近 30 天内出现在趋势选股结果中的去重交易日数"
+                        >
+                          30日上榜
+                        </th>
                         <th className="py-3 px-3.5 whitespace-nowrap">细分方向</th>
                         {selectedTheme.market === 'CN' && (
                           <>
@@ -1183,7 +1196,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       {loadingStocks ? (
                         <tr>
                           <td
-                            colSpan={selectedTheme.market === 'CN' ? 9 : 6}
+                            colSpan={selectedTheme.market === 'CN' ? 10 : 7}
                             className="py-12 text-center text-ink-muted"
                           >
                             <Loader2 className="w-5 h-5 animate-spin inline mr-2" />
@@ -1193,7 +1206,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       ) : stocks.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={selectedTheme.market === 'CN' ? 9 : 6}
+                            colSpan={selectedTheme.market === 'CN' ? 10 : 7}
                             className="py-12 text-center text-ink-muted"
                           >
                             {hasActiveFilters
@@ -1241,6 +1254,22 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                     ))}
                                   </div>
                                 )}
+                              </td>
+
+                              <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                                <AppearanceBadge
+                                  stats={row.appearance_30d}
+                                  onClick={
+                                    onInspectAppearance
+                                      ? () =>
+                                          onInspectAppearance({
+                                            market: row.market,
+                                            symbol: row.symbol,
+                                            name: row.name,
+                                          })
+                                      : undefined
+                                  }
+                                />
                               </td>
 
                               <td className="py-3 px-3.5">

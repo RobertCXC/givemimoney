@@ -32,6 +32,7 @@ from backend.schemas import (
     RelevanceType,
     RunDetail,
     RunSummary,
+    StockAppearanceHistoryResponse,
     StockLookupResponse,
     StrategyInfo,
     TaskStatusResponse,
@@ -193,7 +194,7 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
             for row in results:
                 flat: dict[str, object] = {}
                 for k, v in row.items():
-                    if k in ("strategy_patterns",):
+                    if k in ("strategy_patterns", "appearance_30d"):
                         continue
                     if isinstance(v, list):
                         flat[k] = " | ".join(str(x) for x in v)
@@ -202,6 +203,19 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
                     if k not in seen_fields:
                         seen_fields.add(k)
                         field_order.append(k)
+                app_stats = row.get("appearance_30d")
+                if isinstance(app_stats, dict):
+                    for ak, col_name in (
+                        ("days_30d", "appear_days_30d"),
+                        ("observed_days_30d", "appear_observed_days_30d"),
+                        ("strategy_hits_30d", "appear_strategy_hits_30d"),
+                        ("distinct_strategies_30d", "appear_distinct_strategies_30d"),
+                        ("streak_days", "appear_streak_days"),
+                    ):
+                        flat[col_name] = app_stats.get(ak)
+                        if col_name not in seen_fields:
+                            seen_fields.add(col_name)
+                            field_order.append(col_name)
                 flat_rows.append(flat)
             writer = csv.DictWriter(buf, fieldnames=field_order)
             writer.writeheader()
@@ -305,10 +319,35 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
 
         buf = io.StringIO()
         if results:
-            fieldnames = list(results[0].keys())
-            writer = csv.DictWriter(buf, fieldnames=fieldnames)
+            flat_rows: list[dict[str, object]] = []
+            field_order: list[str] = []
+            seen_fields: set[str] = set()
+            for row in results:
+                flat: dict[str, object] = {}
+                for k, v in row.items():
+                    if k == "appearance_30d":
+                        continue
+                    flat[k] = v
+                    if k not in seen_fields:
+                        seen_fields.add(k)
+                        field_order.append(k)
+                app_stats = row.get("appearance_30d")
+                if isinstance(app_stats, dict):
+                    for ak, col_name in (
+                        ("days_30d", "appear_days_30d"),
+                        ("observed_days_30d", "appear_observed_days_30d"),
+                        ("strategy_hits_30d", "appear_strategy_hits_30d"),
+                        ("distinct_strategies_30d", "appear_distinct_strategies_30d"),
+                        ("streak_days", "appear_streak_days"),
+                    ):
+                        flat[col_name] = app_stats.get(ak)
+                        if col_name not in seen_fields:
+                            seen_fields.add(col_name)
+                            field_order.append(col_name)
+                flat_rows.append(flat)
+            writer = csv.DictWriter(buf, fieldnames=field_order)
             writer.writeheader()
-            writer.writerows(results)
+            writer.writerows(flat_rows)
         csv_bytes = buf.getvalue().encode("utf-8-sig")
         filename = f"{market}_{strategy}_run{run_id}.csv"
         return StreamingResponse(
@@ -384,6 +423,23 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/stocks/appearances", response_model=StockAppearanceHistoryResponse)
+    def get_stock_appearances_endpoint(
+        symbol: str = Query(..., min_length=1, max_length=24),
+        market: str = Query(...),
+        as_of: str | None = Query(default=None),
+        days: int = Query(default=30, ge=1, le=365),
+    ) -> dict[str, object]:
+        try:
+            return db.get_stock_appearance_history(
+                market=market,
+                symbol=symbol,
+                as_of=as_of,
+                window_days=days,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/themes", response_model=list[ThemeResponse])
     def list_themes_endpoint(

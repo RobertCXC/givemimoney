@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import csv
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -20,6 +20,70 @@ UNSET = object()
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def normalize_screener_market(market: str) -> str:
+    """Normalize market aliases ('CN'/'ashare', 'US'/'us') to screener run market keys."""
+    raw = str(market or "").strip().lower()
+    if raw in ("ashare", "cn"):
+        return "ashare"
+    if raw == "us":
+        return "us"
+    raise ValueError(f"不支持的市场类型：{market}")
+
+
+def normalize_history_symbol(symbol: str, market: str) -> str:
+    """Normalize stock symbol for cross-table matching (e.g., 002415.SZ -> 002415, BRK.B.US -> BRK.B)."""
+    norm_market = normalize_screener_market(market)
+    cleaned = str(symbol or "").strip().upper()
+    if not cleaned:
+        return ""
+    if norm_market == "ashare":
+        if cleaned.endswith((".SH", ".SZ")):
+            cleaned = cleaned[:-3]
+        elif cleaned.startswith(("SH", "SZ")) and len(cleaned) == 8 and cleaned[2:].isdigit():
+            cleaned = cleaned[2:]
+        return cleaned
+    if cleaned.endswith(".US"):
+        cleaned = cleaned[:-3]
+    return cleaned
+
+
+def _parse_iso_date(raw: str | None) -> date | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if len(text) < 10:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _empty_appearance_stats(
+    window_start: str,
+    window_end: str,
+    window_days: int,
+    observed_days_30d: int,
+    observed_sessions_30d: int,
+) -> dict[str, Any]:
+    return {
+        "days_30d": 0,
+        "observed_days_30d": observed_days_30d,
+        "sessions_30d": 0,
+        "observed_sessions_30d": observed_sessions_30d,
+        "strategy_hits_30d": 0,
+        "distinct_strategies_30d": 0,
+        "strategies_30d": [],
+        "streak_days": 0,
+        "first_seen": None,
+        "last_seen": None,
+        "is_first_appearance": False,
+        "window_start": window_start,
+        "window_end": window_end,
+        "window_days": window_days,
+    }
 
 
 def build_eastmoney_url(symbol: str, market: str) -> str | None:
@@ -97,6 +161,8 @@ class Database:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_run_results_run_id ON run_results(run_id, rank);
+                CREATE INDEX IF NOT EXISTS idx_run_results_symbol ON run_results(symbol);
+                CREATE INDEX IF NOT EXISTS idx_runs_market_status_created ON runs(market, status, created_at);
 
                 CREATE TABLE IF NOT EXISTS stocks (
                     symbol TEXT PRIMARY KEY,
@@ -459,46 +525,73 @@ class Database:
                 for rr in res_rows:
                     results_by_run[int(rr["run_id"])].append(json.loads(rr["row_json"]))
 
-        run_details: list[dict[str, Any]] = []
-        child_briefs: list[dict[str, Any]] = []
-        for rr in run_rows:
-            rid = int(rr["id"])
-            summary = self._row_to_summary(rr)
-            stats_blob = json.loads(rr["stats_json"] or "{}")
-            results = results_by_run.get(rid, [])
-            funnel_steps = stats_blob.get("funnel_steps") or []
-            pattern_counts = stats_blob.get("pattern_counts") or self._compute_pattern_counts(results)
-            raw_stats = {
-                k: v
-                for k, v in stats_blob.items()
-                if k not in ("funnel_steps", "pattern_counts")
-            }
-            run_details.append(
-                {
-                    **summary,
-                    "stats": raw_stats,
-                    "funnel_steps": funnel_steps,
-                    "pattern_counts": pattern_counts,
-                    "results": results,
+            run_details: list[dict[str, Any]] = []
+            child_briefs: list[dict[str, Any]] = []
+            batch_trade_dates: list[str] = []
+            all_symbols: set[str] = set()
+            for rr in run_rows:
+                rid = int(rr["id"])
+                summary = self._row_to_summary(rr)
+                stats_blob = json.loads(rr["stats_json"] or "{}")
+                results = results_by_run.get(rid, [])
+                for row in results:
+                    sym = str(row.get("code") or row.get("symbol") or "").strip()
+                    if sym:
+                        all_symbols.add(sym)
+                    td = _parse_iso_date(row.get("trade_date"))
+                    if td is not None:
+                        batch_trade_dates.append(td.isoformat())
+                funnel_steps = stats_blob.get("funnel_steps") or []
+                pattern_counts = stats_blob.get("pattern_counts") or self._compute_pattern_counts(results)
+                raw_stats = {
+                    k: v
+                    for k, v in stats_blob.items()
+                    if k not in ("funnel_steps", "pattern_counts")
                 }
-            )
-            child_briefs.append(
-                {
-                    "id": rid,
-                    "strategy": rr["strategy"],
-                    "status": rr["status"],
-                    "result_count": int(rr["result_count"]),
-                    "duration_sec": float(rr["duration_sec"]),
-                    "error_message": rr["error_message"],
-                }
-            )
+                run_details.append(
+                    {
+                        **summary,
+                        "stats": raw_stats,
+                        "funnel_steps": funnel_steps,
+                        "pattern_counts": pattern_counts,
+                        "results": results,
+                    }
+                )
+                child_briefs.append(
+                    {
+                        "id": rid,
+                        "strategy": rr["strategy"],
+                        "status": rr["status"],
+                        "result_count": int(rr["result_count"]),
+                        "duration_sec": float(rr["duration_sec"]),
+                        "error_message": rr["error_message"],
+                    }
+                )
 
-        resonance_results, resonance_count = self._compute_resonance_results(run_details)
+            resonance_results, resonance_count = self._compute_resonance_results(run_details)
+            anchor_eff = max(batch_trade_dates) if batch_trade_dates else None
+            snapshot = self._compute_appearance_snapshot(
+                conn=conn,
+                market=str(batch_row["market"]),
+                symbols=list(all_symbols),
+                as_of=str(batch_row["created_at"]),
+                streak_anchor_date=anchor_eff,
+                window_days=30,
+            )
+            self._attach_appearances_to_rows(
+                resonance_results, str(batch_row["market"]), snapshot
+            )
+            for detail in run_details:
+                self._attach_appearances_to_rows(
+                    detail["results"], str(batch_row["market"]), snapshot
+                )
+
         summary_dict = self._row_to_batch_summary(batch_row, child_briefs)
         summary_dict["total_unique_count"] = len(resonance_results)
         summary_dict["resonance_count"] = resonance_count
         return {
             **summary_dict,
+            "appearance_meta": snapshot["meta"],
             "run_details": run_details,
             "resonance_results": resonance_results,
         }
@@ -539,9 +632,32 @@ class Database:
                 (run_id,),
             ).fetchall()
 
-        summary = self._row_to_summary(run_row)
-        stats_blob = json.loads(run_row["stats_json"] or "{}")
-        results = [json.loads(r["row_json"]) for r in result_rows]
+            summary = self._row_to_summary(run_row)
+            stats_blob = json.loads(run_row["stats_json"] or "{}")
+            results = [json.loads(r["row_json"]) for r in result_rows]
+
+            run_symbols: list[str] = []
+            run_trade_dates: list[str] = []
+            for row in results:
+                sym = str(row.get("code") or row.get("symbol") or "").strip()
+                if sym:
+                    run_symbols.append(sym)
+                td = _parse_iso_date(row.get("trade_date"))
+                if td is not None:
+                    run_trade_dates.append(td.isoformat())
+
+            anchor_eff = max(run_trade_dates) if run_trade_dates else None
+            snapshot = self._compute_appearance_snapshot(
+                conn=conn,
+                market=str(run_row["market"]),
+                symbols=run_symbols,
+                as_of=str(run_row["created_at"]),
+                streak_anchor_date=anchor_eff,
+                window_days=30,
+            )
+            self._attach_appearances_to_rows(
+                results, str(run_row["market"]), snapshot
+            )
 
         funnel_steps = stats_blob.get("funnel_steps") or []
         pattern_counts = stats_blob.get("pattern_counts") or self._compute_pattern_counts(results)
@@ -553,6 +669,7 @@ class Database:
 
         return {
             **summary,
+            "appearance_meta": snapshot["meta"],
             "stats": raw_stats,
             "funnel_steps": funnel_steps,
             "pattern_counts": pattern_counts,
@@ -743,6 +860,326 @@ class Database:
             "runs": runs,
         }
 
+    # --- 30-Day Historical Appearance Tracking ---
+
+    @staticmethod
+    def _attach_appearances_to_rows(
+        rows: list[dict[str, Any]],
+        market: str,
+        snapshot: dict[str, Any],
+    ) -> None:
+        meta = snapshot["meta"]
+        by_symbol: dict[str, dict[str, Any]] = snapshot["by_symbol"]
+        empty = _empty_appearance_stats(
+            window_start=meta["window_start"],
+            window_end=meta["window_end"],
+            window_days=meta["window_days"],
+            observed_days_30d=meta["observed_days_30d"],
+            observed_sessions_30d=meta["observed_sessions_30d"],
+        )
+        for row in rows:
+            raw_sym = str(row.get("code") or row.get("symbol") or "").strip()
+            norm_sym = normalize_history_symbol(raw_sym, market)
+            stats = by_symbol.get(norm_sym)
+            row["appearance_30d"] = dict(stats) if stats is not None else dict(empty)
+
+    def _compute_appearance_snapshot(
+        self,
+        conn: sqlite3.Connection,
+        market: str,
+        symbols: list[str] | None = None,
+        as_of: str | None = None,
+        streak_anchor_date: str | None = None,
+        window_days: int = 30,
+        include_history_for: str | None = None,
+    ) -> dict[str, Any]:
+        """Compute deduplicated rolling N-day screening appearance counts and optional daily timeline."""
+        norm_market = normalize_screener_market(market)
+        eff_window_days = max(1, min(int(window_days), 365))
+        end_date = _parse_iso_date(as_of) or datetime.now(timezone.utc).astimezone().date()
+        start_date = end_date - timedelta(days=eff_window_days - 1)
+        start_str = start_date.isoformat()
+        end_str = end_date.isoformat()
+        fetch_since_str = (start_date - timedelta(days=1)).isoformat()
+
+        target_set: set[str] | None = None
+        if symbols is not None:
+            target_set = {
+                ns for s in symbols if (ns := normalize_history_symbol(s, norm_market))
+            }
+        history_sym = (
+            normalize_history_symbol(include_history_for, norm_market)
+            if include_history_for
+            else None
+        )
+        if history_sym and target_set is not None:
+            target_set.add(history_sym)
+
+        run_rows = conn.execute(
+            """
+            SELECT id, batch_id, strategy, created_at
+            FROM runs
+            WHERE market = ?
+              AND status = 'completed'
+              AND substr(created_at, 1, 10) >= ?
+              AND substr(created_at, 1, 10) <= ?
+            ORDER BY id ASC
+            """,
+            (norm_market, fetch_since_str, end_str),
+        ).fetchall()
+
+        if not run_rows:
+            meta = {
+                "market": norm_market,
+                "window_days": eff_window_days,
+                "window_start": start_str,
+                "window_end": end_str,
+                "observed_days_30d": 0,
+                "observed_sessions_30d": 0,
+            }
+            by_symbol: dict[str, dict[str, Any]] = {}
+            if history_sym:
+                by_symbol[history_sym] = _empty_appearance_stats(
+                    start_str, end_str, eff_window_days, 0, 0
+                )
+            return {"meta": meta, "by_symbol": by_symbol, "daily_history": []}
+
+        run_meta: dict[int, tuple[int | None, str, str, str]] = {}
+        for r in run_rows:
+            rid = int(r["id"])
+            bid = int(r["batch_id"]) if r["batch_id"] is not None else None
+            strat = str(r["strategy"])
+            created_at = str(r["created_at"])
+            created_date = created_at[:10]
+            run_meta[rid] = (bid, strat, created_at, created_date)
+
+        # Fetch all result rows for candidate runs in a single joined query.
+        result_rows = conn.execute(
+            """
+            SELECT rr.run_id, rr.symbol, rr.pattern_tag, rr.close, rr.change_pct, rr.rs_score,
+                   json_extract(rr.row_json, '$.trade_date') AS trade_date
+            FROM run_results rr
+            JOIN runs r ON r.id = rr.run_id
+            WHERE r.market = ?
+              AND r.status = 'completed'
+              AND substr(r.created_at, 1, 10) >= ?
+              AND substr(r.created_at, 1, 10) <= ?
+            ORDER BY rr.run_id ASC, rr.rank ASC
+            """,
+            (norm_market, fetch_since_str, end_str),
+        ).fetchall()
+
+        # Pass 1: derive run/batch fallback trade_date so mixed-NULL US batches share one date.
+        run_trade_date: dict[int, str] = {}
+        batch_trade_date: dict[int, str] = {}
+        for rr in result_rows:
+            rid = int(rr["run_id"])
+            meta_tuple = run_meta.get(rid)
+            if meta_tuple is None:
+                continue
+            bid = meta_tuple[0]
+            td_parsed = _parse_iso_date(rr["trade_date"])
+            if td_parsed is None:
+                continue
+            td_str = td_parsed.isoformat()
+            prev_r = run_trade_date.get(rid)
+            if prev_r is None or td_str > prev_r:
+                run_trade_date[rid] = td_str
+            if bid is not None:
+                prev_b = batch_trade_date.get(bid)
+                if prev_b is None or td_str > prev_b:
+                    batch_trade_date[bid] = td_str
+
+        # Compute observed dates and sessions across all completed runs in the window.
+        run_effective_date: dict[int, str] = {}
+        observed_date_set: set[str] = set()
+        observed_session_set: set[str] = set()
+        for rid, (bid, _strat, _created_at, created_date) in run_meta.items():
+            eff = (
+                run_trade_date.get(rid)
+                or (batch_trade_date.get(bid) if bid is not None else None)
+                or created_date
+            )
+            run_effective_date[rid] = eff
+            if start_str <= eff <= end_str:
+                observed_date_set.add(eff)
+                observed_session_set.add(f"b:{bid}" if bid is not None else f"r:{rid}")
+
+        observed_dates = sorted(observed_date_set)
+        observed_days_30d = len(observed_dates)
+        observed_sessions_30d = len(observed_session_set)
+
+        # Streak anchor: viewed run/batch effective date when present, else newest observed date.
+        streak_end_idx = len(observed_dates) - 1
+        anchor_parsed = _parse_iso_date(streak_anchor_date)
+        if anchor_parsed is not None and observed_dates:
+            anchor_str = anchor_parsed.isoformat()
+            if anchor_str in observed_date_set:
+                streak_end_idx = observed_dates.index(anchor_str)
+            else:
+                earlier = [i for i, d in enumerate(observed_dates) if d <= anchor_str]
+                streak_end_idx = earlier[-1] if earlier else len(observed_dates) - 1
+
+        # Pass 2: aggregate per-symbol appearance metrics.
+        agg: dict[str, dict[str, Any]] = {}
+        history_entries: dict[tuple[str, str], dict[str, Any]] = {}
+        for rr in result_rows:
+            rid = int(rr["run_id"])
+            meta_tuple = run_meta.get(rid)
+            if meta_tuple is None:
+                continue
+            bid, strat, created_at, _created_date = meta_tuple
+            norm_sym = normalize_history_symbol(str(rr["symbol"] or ""), norm_market)
+            if not norm_sym:
+                continue
+            if target_set is not None and norm_sym not in target_set:
+                continue
+
+            td_parsed = _parse_iso_date(rr["trade_date"])
+            eff = td_parsed.isoformat() if td_parsed is not None else run_effective_date[rid]
+            if not (start_str <= eff <= end_str):
+                continue
+
+            session_key = f"b:{bid}" if bid is not None else f"r:{rid}"
+            bucket = agg.get(norm_sym)
+            if bucket is None:
+                bucket = {
+                    "days": set(),
+                    "sessions": set(),
+                    "strategy_days": set(),
+                    "strategies": set(),
+                }
+                agg[norm_sym] = bucket
+            bucket["days"].add(eff)
+            bucket["sessions"].add(session_key)
+            bucket["strategy_days"].add((eff, strat))
+            bucket["strategies"].add(strat)
+
+            if history_sym and norm_sym == history_sym:
+                pair_key = (eff, strat)
+                prev_entry = history_entries.get(pair_key)
+                if prev_entry is None or (created_at, rid) >= (
+                    prev_entry["created_at"],
+                    prev_entry["run_id"],
+                ):
+                    history_entries[pair_key] = {
+                        "date": eff,
+                        "run_id": rid,
+                        "batch_id": bid,
+                        "strategy": strat,
+                        "pattern_tag": str(rr["pattern_tag"] or ""),
+                        "close": rr["close"],
+                        "change_pct": rr["change_pct"],
+                        "rs_score": rr["rs_score"],
+                        "created_at": created_at,
+                    }
+
+        by_symbol: dict[str, dict[str, Any]] = {}
+        for norm_sym, bucket in agg.items():
+            days_set: set[str] = bucket["days"]
+            sorted_days = sorted(days_set)
+            sorted_strats = sorted(bucket["strategies"])
+
+            streak = 0
+            if observed_dates and streak_end_idx >= 0:
+                for i in range(streak_end_idx, -1, -1):
+                    if observed_dates[i] in days_set:
+                        streak += 1
+                    else:
+                        break
+
+            days_count = len(sorted_days)
+            by_symbol[norm_sym] = {
+                "days_30d": days_count,
+                "observed_days_30d": observed_days_30d,
+                "sessions_30d": len(bucket["sessions"]),
+                "observed_sessions_30d": observed_sessions_30d,
+                "strategy_hits_30d": len(bucket["strategy_days"]),
+                "distinct_strategies_30d": len(sorted_strats),
+                "strategies_30d": sorted_strats,
+                "streak_days": streak,
+                "first_seen": sorted_days[0] if sorted_days else None,
+                "last_seen": sorted_days[-1] if sorted_days else None,
+                "is_first_appearance": days_count == 1,
+                "window_start": start_str,
+                "window_end": end_str,
+                "window_days": eff_window_days,
+            }
+
+        if history_sym and history_sym not in by_symbol:
+            by_symbol[history_sym] = _empty_appearance_stats(
+                start_str, end_str, eff_window_days, observed_days_30d, observed_sessions_30d
+            )
+
+        daily_history: list[dict[str, Any]] = []
+        if history_sym and history_entries:
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for entry in history_entries.values():
+                grouped.setdefault(entry["date"], []).append(entry)
+            for d in sorted(grouped.keys(), reverse=True):
+                items = sorted(
+                    grouped[d],
+                    key=lambda x: (x["created_at"], x["run_id"]),
+                    reverse=True,
+                )
+                strats = [it["strategy"] for it in items]
+                tags: list[str] = []
+                for it in items:
+                    tag = it["pattern_tag"]
+                    if tag and tag not in tags:
+                        tags.append(tag)
+                daily_history.append(
+                    {
+                        "date": d,
+                        "strategies": strats,
+                        "pattern_tags": tags,
+                        "runs": items,
+                    }
+                )
+
+        meta = {
+            "market": norm_market,
+            "window_days": eff_window_days,
+            "window_start": start_str,
+            "window_end": end_str,
+            "observed_days_30d": observed_days_30d,
+            "observed_sessions_30d": observed_sessions_30d,
+        }
+        return {
+            "meta": meta,
+            "by_symbol": by_symbol,
+            "daily_history": daily_history,
+        }
+
+    def get_stock_appearance_history(
+        self,
+        market: str,
+        symbol: str,
+        as_of: str | None = None,
+        window_days: int = 30,
+    ) -> dict[str, Any]:
+        """Return 30-day appearance summary and daily breakdown for a single stock."""
+        norm_market = normalize_screener_market(market)
+        norm_sym = normalize_history_symbol(symbol, norm_market)
+        if not norm_sym:
+            raise ValueError("股票代码不能为空")
+        with self._lock, self._connect() as conn:
+            snapshot = self._compute_appearance_snapshot(
+                conn=conn,
+                market=norm_market,
+                symbols=[norm_sym],
+                as_of=as_of,
+                window_days=window_days,
+                include_history_for=norm_sym,
+            )
+        stats = snapshot["by_symbol"][norm_sym]
+        return {
+            "market": norm_market,
+            "symbol": norm_sym,
+            "summary": stats,
+            "daily_history": snapshot["daily_history"],
+        }
+
     # --- Theme & Stock Pool Management ---
 
     @staticmethod
@@ -762,6 +1199,7 @@ class Database:
     def _row_to_theme_stock(
         row: sqlite3.Row,
         other_themes: list[dict[str, Any]] | None = None,
+        appearance_30d: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         symbol = str(row["symbol"])
         market = str(row["market"])
@@ -779,6 +1217,7 @@ class Database:
             "updated_at": row["updated_at"],
             "eastmoney_url": build_eastmoney_url(symbol, market),
             "other_themes": other_themes or [],
+            "appearance_30d": appearance_30d,
         }
 
     @staticmethod
@@ -825,10 +1264,26 @@ class Database:
         ).fetchone()
         if row is None:
             return None
-        other_map = self._get_other_themes_map(
-            conn, [str(row["symbol"])], int(row["theme_id"])
+        sym = str(row["symbol"])
+        mkt = str(row["market"])
+        other_map = self._get_other_themes_map(conn, [sym], int(row["theme_id"]))
+        snapshot = self._compute_appearance_snapshot(
+            conn=conn,
+            market=mkt,
+            symbols=[sym],
+            as_of=None,
+            window_days=30,
         )
-        return self._row_to_theme_stock(row, other_map.get(str(row["symbol"]), []))
+        meta = snapshot["meta"]
+        norm_sym = normalize_history_symbol(sym, mkt)
+        appearance = snapshot["by_symbol"].get(norm_sym) or _empty_appearance_stats(
+            meta["window_start"],
+            meta["window_end"],
+            meta["window_days"],
+            meta["observed_days_30d"],
+            meta["observed_sessions_30d"],
+        )
+        return self._row_to_theme_stock(row, other_map.get(sym, []), appearance)
 
     def list_themes(
         self,
@@ -1002,10 +1457,37 @@ class Database:
             rows = conn.execute(query, params).fetchall()
             symbols = [str(r["symbol"]) for r in rows]
             other_map = self._get_other_themes_map(conn, symbols, theme_id)
-            return [
-                self._row_to_theme_stock(r, other_map.get(str(r["symbol"]), []))
-                for r in rows
-            ]
+            if not rows:
+                return []
+            mkt = str(rows[0]["market"])
+            snapshot = self._compute_appearance_snapshot(
+                conn=conn,
+                market=mkt,
+                symbols=symbols,
+                as_of=None,
+                window_days=30,
+            )
+            meta = snapshot["meta"]
+            empty = _empty_appearance_stats(
+                meta["window_start"],
+                meta["window_end"],
+                meta["window_days"],
+                meta["observed_days_30d"],
+                meta["observed_sessions_30d"],
+            )
+            result: list[dict[str, Any]] = []
+            for r in rows:
+                sym = str(r["symbol"])
+                norm_sym = normalize_history_symbol(sym, mkt)
+                stats = snapshot["by_symbol"].get(norm_sym)
+                result.append(
+                    self._row_to_theme_stock(
+                        r,
+                        other_map.get(sym, []),
+                        dict(stats) if stats is not None else dict(empty),
+                    )
+                )
+            return result
 
     def add_stock_to_theme(
         self,
