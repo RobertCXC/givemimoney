@@ -44,10 +44,13 @@ jobs:
 
       - name: Initialize gh-pages workspace if missing
         if: steps.checkout_pages.outcome == 'failure'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          rm -rf ghpages
           mkdir -p ghpages
           git -C ghpages init -b gh-pages
-          git -C ghpages remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git -C ghpages remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
       - name: Set up Python
         uses: actions/setup-python@v5
