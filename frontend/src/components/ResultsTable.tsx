@@ -687,7 +687,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                             onSelectStock(row);
                           }}
                           className="p-1.5 rounded-lg bg-surface hover:bg-brand-tint text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
-                          title={staticMode ? (isAshare ? '在东方财富打开行情 K 线' : '在 TradingView 打开行情 K 线') : '查看交互式 K 线与多均线'}
+                          title="查看交互式 K 线与多均线"
                           aria-label={`查看 ${code} K线`}
                         >
                           <CandlestickChart className="w-3.5 h-3.5" />

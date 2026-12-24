@@ -200,3 +200,53 @@ def test_derive_batch_trade_date_uses_latest_iso_date() -> None:
     ]
     assert daily_screener._derive_batch_trade_date("us", runs, fallback_date="2026-12-24") == "2026-12-23"
     assert daily_screener._derive_batch_trade_date("us", [], fallback_date="2026-12-24") == "2026-12-24"
+
+
+def test_export_kline_snapshots_ashare_and_us(tmp_path: Path) -> None:
+    sample_df = pd.DataFrame(
+        {
+            "date": ["2026-12-22", "2026-12-23", "2026-12-23"],
+            "open": [10.0, 10.2, 10.3],
+            "high": [10.5, 10.8, 10.9],
+            "low": [9.9, 10.1, 10.2],
+            "close": [10.2, 10.6, 10.75],
+            "volume": [1000.0, 1500.0, 1600.0],
+        }
+    )
+
+    as_batch = {
+        "market": "ashare",
+        "trade_date": "2026-12-23",
+        "resonance_results": [{"code": "002832"}, {"code": "600519"}],
+    }
+
+    def _mock_as_fetch(item: dict, days: int = 420):
+        if item["code"] == "002832":
+            return item, sample_df, "cache"
+        return item, None, "fail"
+
+    with patch.object(daily_screener.ashare_screener, "fetch_kline_with_fallback", side_effect=_mock_as_fetch):
+        info = daily_screener.export_kline_snapshots("ashare", tmp_path, as_batch, max_bars=420, workers=2)
+    assert info == {"requested": 2, "exported": 1, "failed": 1}
+    saved = json.loads((tmp_path / "ashare/kline/002832.json").read_text(encoding="utf-8"))
+    assert saved["s"] == "002832"
+    assert saved["src"] == "腾讯财经(前复权)"
+    assert len(saved["bars"]) == 2
+    assert saved["bars"][-1] == ["2026-12-23", 10.3, 10.9, 10.2, 10.75, 1600.0]
+
+    us_batch = {
+        "market": "us",
+        "trade_date": "2026-12-23",
+        "resonance_results": [{"symbol": "BRK.B"}, {"symbol": "MISS"}],
+    }
+    with patch.object(
+        daily_screener.livermore_sync,
+        "fetch_yfinance_ohlcv_batch",
+        return_value={"BRK-B": sample_df},
+    ):
+        us_info = daily_screener.export_kline_snapshots("us", tmp_path, us_batch, max_bars=420)
+    assert us_info == {"requested": 2, "exported": 1, "failed": 1}
+    us_saved = json.loads((tmp_path / "us/kline/BRK.B.json").read_text(encoding="utf-8"))
+    assert us_saved["s"] == "BRK.B"
+    assert us_saved["src"] == "yfinance (复权)"
+    assert len(us_saved["bars"]) == 2

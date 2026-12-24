@@ -11,6 +11,7 @@ committing binary SQLite databases or polluting the default branch.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -20,6 +21,8 @@ import sys
 import threading
 from typing import Any
 from zoneinfo import ZoneInfo
+
+import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -38,6 +41,7 @@ from backend.services.screener_service import (
     execute_us_batch_screening,
 )
 from backend.strategies.registry import list_strategies
+import livermore_sync
 
 
 CST = ZoneInfo("Asia/Shanghai")
@@ -46,6 +50,7 @@ NY_TZ = ZoneInfo("America/New_York")
 DEFAULT_WINDOW_DAYS = 30
 DEFAULT_KEEP_DAYS = 180
 DEFAULT_APPEARANCE_HISTORY_DAYS = 60
+DEFAULT_KLINE_BARS = 420
 
 MARKET_LABELS = {
     "ashare": "A 股",
@@ -617,6 +622,147 @@ def _write_strategies_json(data_dir: Path) -> None:
     _write_json(data_dir / "strategies.json", specs)
 
 
+def _df_to_compact_bars(df: pd.DataFrame, max_bars: int = DEFAULT_KLINE_BARS) -> list[list[Any]]:
+    """Serialize an OHLCV DataFrame into compact [date, open, high, low, close, volume] rows."""
+    if df is None or df.empty or "date" not in df.columns:
+        return []
+    work = df.copy()
+    work["date"] = work["date"].astype(str).str.slice(0, 10)
+    work = (
+        work.drop_duplicates(subset=["date"], keep="last")
+        .sort_values("date")
+        .tail(max_bars)
+    )
+    bars: list[list[Any]] = []
+    for row in work.itertuples(index=False):
+        try:
+            bars.append(
+                [
+                    str(row.date),
+                    round(float(row.open), 3),
+                    round(float(row.high), 3),
+                    round(float(row.low), 3),
+                    round(float(row.close), 3),
+                    round(float(row.volume), 2),
+                ]
+            )
+        except (TypeError, ValueError):
+            continue
+    return bars
+
+
+def export_kline_snapshots(
+    market: str,
+    data_dir: Path,
+    batch: dict[str, Any],
+    max_bars: int = DEFAULT_KLINE_BARS,
+    workers: int = 6,
+    use_proxy: bool = False,
+) -> dict[str, int]:
+    """Export compact per-symbol daily OHLCV JSON files (reusing screening caches).
+
+    Files are overwritten in place at `data/{market}/kline/{symbol}.json` so repo
+    storage stays bounded while providing interactive daily/weekly charts on Pages.
+    """
+    norm_market = normalize_screener_market(market)
+    rows = batch.get("resonance_results") or []
+    symbols: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        raw_sym = str(row.get("code") or row.get("symbol") or "").strip()
+        norm_sym = normalize_history_symbol(raw_sym, norm_market)
+        if norm_sym and norm_sym not in seen:
+            seen.add(norm_sym)
+            symbols.append(norm_sym)
+
+    if not symbols:
+        return {"requested": 0, "exported": 0, "failed": 0}
+
+    kline_dir = data_dir / norm_market / "kline"
+    kline_dir.mkdir(parents=True, exist_ok=True)
+    updated_date = _batch_effective_date(batch)
+    exported = 0
+    failed = 0
+
+    if norm_market == "ashare":
+        ashare_screener.configure_network(use_proxy=use_proxy)
+
+        def _fetch_one(code: str) -> tuple[str, pd.DataFrame | None, str]:
+            padded = code.zfill(6)
+            mkt_prefix, mkt_flag = ashare_screener.get_market_prefix(padded)
+            item = {
+                "code": padded,
+                "tx_symbol": f"{mkt_prefix}{padded}",
+                "em_secid": f"{mkt_flag}.{padded}",
+            }
+            _, df, src = ashare_screener.fetch_kline_with_fallback(
+                item, days=ashare_screener.WEEKLY_KLINE_DAYS
+            )
+            return padded, df, src
+
+        with ThreadPoolExecutor(max_workers=max(1, min(12, workers))) as executor:
+            futures = [executor.submit(_fetch_one, sym) for sym in symbols]
+            for fut in as_completed(futures):
+                try:
+                    code, df, src = fut.result()
+                except Exception:
+                    failed += 1
+                    continue
+                if df is None or df.empty:
+                    failed += 1
+                    continue
+                bars = _df_to_compact_bars(df, max_bars=max_bars)
+                if not bars:
+                    failed += 1
+                    continue
+                source_label = "腾讯财经(前复权)" if src in ("tx", "cache") else "东方财富(前复权)"
+                _write_json(
+                    kline_dir / f"{code}.json",
+                    {
+                        "m": norm_market,
+                        "s": code,
+                        "src": source_label,
+                        "d": updated_date,
+                        "bars": bars,
+                    },
+                )
+                exported += 1
+    else:
+        yf_tickers = [sym.replace(".", "-") for sym in symbols]
+        sym_by_yf = {sym.replace(".", "-"): sym for sym in symbols}
+        try:
+            ohlcv_map = livermore_sync.fetch_yfinance_ohlcv_batch(
+                yf_tickers,
+                period="2y",
+            )
+        except Exception as exc:
+            print(f"[警告] 导出美股 K 线快照失败：{exc}", file=sys.stderr)
+            return {"requested": len(symbols), "exported": 0, "failed": len(symbols)}
+
+        for yf_sym, norm_sym in sym_by_yf.items():
+            df = ohlcv_map.get(yf_sym) if isinstance(ohlcv_map, dict) else None
+            if df is None or df.empty:
+                failed += 1
+                continue
+            bars = _df_to_compact_bars(df, max_bars=max_bars)
+            if not bars:
+                failed += 1
+                continue
+            _write_json(
+                kline_dir / f"{norm_sym}.json",
+                {
+                    "m": norm_market,
+                    "s": norm_sym,
+                    "src": "yfinance (复权)",
+                    "d": updated_date,
+                    "bars": bars,
+                },
+            )
+            exported += 1
+
+    return {"requested": len(symbols), "exported": exported, "failed": failed}
+
+
 def persist_batch(
     data_dir: Path,
     batch: dict[str, Any],
@@ -795,6 +941,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Bypass trading-day probe (useful for manual weekend/holiday tests).",
     )
+    parser.add_argument(
+        "--skip-kline-export",
+        action="store_true",
+        help="Skip writing compact per-symbol daily OHLCV JSON files for static K-line modal.",
+    )
     return parser.parse_args(argv)
 
 
@@ -895,6 +1046,18 @@ def main(argv: list[str] | None = None) -> int:
         batch=batch_payload,
         keep_days=max(30, int(args.keep_days)),
     )
+    if not args.skip_kline_export:
+        kline_info = export_kline_snapshots(
+            market=market,
+            data_dir=data_dir,
+            batch=batch_payload,
+            use_proxy=bool(args.use_proxy),
+        )
+        print(
+            f"[K线快照] 已导出 {kline_info['exported']}/{kline_info['requested']} 只"
+            + (f"（失败 {kline_info['failed']} 只）" if kline_info["failed"] else ""),
+            flush=True,
+        )
     _append_step_summary(batch_payload)
     _write_github_output("updated", "true")
     _write_github_output("trade_date", trade_date)

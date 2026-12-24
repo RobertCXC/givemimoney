@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarDays,
@@ -12,19 +12,24 @@ import {
 } from 'lucide-react';
 import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
 import { BatchDashboard } from './components/BatchDashboard';
+import { KlineModal } from './components/KlineModal';
 import {
   FALLBACK_STRATEGIES,
   type ColorScheme,
+  type KlineIntervalType,
   type MarketType,
   type StockRow,
   type StrategyInfo,
 } from './types/screener';
 import {
   buildExternalKlineUrl,
+  buildKlineResponseFromStatic,
   computeStaticAppearanceHistory,
+  normalizeSymbolForMarket,
   type StaticAppearancesIndex,
   type StaticBatchDetail,
   type StaticBatchSummary,
+  type StaticKlineFile,
   type StaticManifest,
 } from './utils/staticExport';
 
@@ -79,6 +84,13 @@ export const PagesApp: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'resonance' | number>('resonance');
   const [colorScheme, setColorScheme] = useState<ColorScheme>('cn');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  const [klineTarget, setKlineTarget] = useState<{
+    market: MarketType;
+    stock: StockRow;
+    asOf: string;
+  } | null>(null);
+  const klineCacheRef = useRef<Record<string, StaticKlineFile>>({});
 
   const [appearanceTarget, setAppearanceTarget] = useState<{
     market: MarketType;
@@ -198,13 +210,41 @@ export const PagesApp: React.FC = () => {
     setActiveTab('resonance');
   };
 
-  const handleOpenExternalKline = useCallback(
+  const handleOpenKline = useCallback(
     (stock: StockRow) => {
-      const url = buildExternalKlineUrl(market, stock);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      if (!activeBatch) return;
+      setKlineTarget({
+        market,
+        stock,
+        asOf: activeBatch.trade_date,
+      });
     },
-    [market],
+    [activeBatch, market],
   );
+
+  const staticKlineLoader = useMemo(() => {
+    if (!klineTarget) return undefined;
+    const { market: targetMarket, stock } = klineTarget;
+    const rawSym = String(stock.code || stock.symbol || '').trim();
+    const normSym = normalizeSymbolForMarket(rawSym, targetMarket);
+    const cacheKey = `${targetMarket}:${normSym}`;
+    return async (interval: KlineIntervalType) => {
+      let cached = klineCacheRef.current[cacheKey];
+      if (!cached) {
+        try {
+          cached = await fetchJson<StaticKlineFile>(
+            `./data/${targetMarket}/kline/${encodeURIComponent(normSym)}.json`,
+          );
+          klineCacheRef.current[cacheKey] = cached;
+        } catch {
+          throw new Error(
+            '该标的暂无离线 K 线快照（可能来自旧版本或已更新前生成），可点击下方按钮前往外部行情查看。',
+          );
+        }
+      }
+      return buildKlineResponseFromStatic(cached, interval);
+    };
+  }, [klineTarget]);
 
   const handleInspectAppearance = useCallback(
     (stock: StockRow) => {
@@ -511,7 +551,7 @@ export const PagesApp: React.FC = () => {
                   staticMode
                   activeTab={activeTab}
                   onActiveTabChange={setActiveTab}
-                  onSelectStock={handleOpenExternalKline}
+                  onSelectStock={handleOpenKline}
                   onInspectAppearance={handleInspectAppearance}
                 />
               )}
@@ -525,6 +565,35 @@ export const PagesApp: React.FC = () => {
         本页面展示的所有选股结果、形态标签、评分与参考止损价，仅用于个人行情复盘与学习交流，不构成任何投资建议。
       </footer>
 
+      {/* Interactive K-line Modal (computed client-side from compact JSON) */}
+      {klineTarget && (
+        <KlineModal
+          market={klineTarget.market}
+          stock={klineTarget.stock}
+          asOf={klineTarget.asOf}
+          colorScheme={colorScheme}
+          hideAppearanceFetch
+          staticKlineLoader={staticKlineLoader}
+          externalUrl={buildExternalKlineUrl(klineTarget.market, klineTarget.stock)}
+          externalLabel={klineTarget.market === 'ashare' ? '在东方财富打开' : '在 TradingView 打开'}
+          onClose={() => setKlineTarget(null)}
+          onInspectAppearance={() => {
+            const target = klineTarget;
+            setKlineTarget(null);
+            const symbol = String(target.stock.code || target.stock.symbol || '').trim();
+            if (symbol) {
+              setAppearanceTarget({
+                market: target.market,
+                symbol,
+                name: String(target.stock.name || symbol),
+                asOf: target.asOf,
+                stock: target.stock,
+              });
+            }
+          }}
+        />
+      )}
+
       {/* 30-day Appearance History Modal (fully client-side) */}
       {appearanceTarget && (
         <AppearanceHistoryModal
@@ -535,13 +604,15 @@ export const PagesApp: React.FC = () => {
           strategies={strategies}
           colorScheme={colorScheme}
           staticHistoryLoader={staticHistoryLoader}
-          klineButtonLabel={
-            appearanceTarget.market === 'ashare'
-              ? '在东方财富查看 K 线'
-              : '在 TradingView 查看 K 线'
-          }
+          klineButtonLabel="查看交互式 K 线"
           onClose={() => setAppearanceTarget(null)}
-          onOpenKline={() => handleOpenExternalKline(appearanceTarget.stock)}
+          onOpenKline={() =>
+            setKlineTarget({
+              market: appearanceTarget.market,
+              stock: appearanceTarget.stock,
+              asOf: appearanceTarget.asOf,
+            })
+          }
         />
       )}
     </div>

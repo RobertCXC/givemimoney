@@ -291,9 +291,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
             </span>
           </div>
           <span className="text-xs text-ink-muted">
-            {staticMode
-              ? `点击切换「共振汇总」或各策略独立漏斗，点击任意标的跳转${isAshare ? '东方财富' : 'TradingView'}查看 K 线`
-              : '点击切换「共振汇总」或各策略独立漏斗，点击任意标的查看多均线 K 线'}
+            点击切换「共振汇总」或各策略独立漏斗，点击任意标的查看多均线 K 线
           </span>
         </div>
 
@@ -890,7 +888,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                                   onSelectStock(row);
                                 }}
                                 className="p-1.5 rounded-lg bg-surface hover:bg-brand-tint text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
-                                title={staticMode ? (isAshare ? '在东方财富打开行情 K 线' : '在 TradingView 打开行情 K 线') : '查看交互式 K 线与多均线'}
+                                title="查看交互式 K 线与多均线"
                                 aria-label={`查看 ${code} K线`}
                               >
                                 <CandlestickChart className="w-3.5 h-3.5" />

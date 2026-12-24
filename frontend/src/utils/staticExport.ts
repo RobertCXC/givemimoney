@@ -3,6 +3,10 @@ import type {
   AppearanceRunEntry,
   BatchDetail,
   BatchSummary,
+  CandlePoint,
+  KlineIntervalType,
+  KlineResponse,
+  MaPoint,
   MarketType,
   ResonanceStockRow,
   RunDetail,
@@ -47,6 +51,117 @@ export interface StaticAppearancesIndex {
   history_days: number;
   observed_dates: string[];
   history_by_symbol: Record<string, StaticAppearanceEntry[]>;
+}
+
+export interface StaticKlineFile {
+  m: MarketType;
+  s: string;
+  src: string;
+  d: string;
+  bars: [string, number, number, number, number, number][];
+}
+
+const DAILY_MA_WINDOWS = [5, 10, 20, 30, 50, 150, 200];
+const WEEKLY_MA_WINDOWS = [5, 10, 20, 30, 40, 50];
+
+function getWeekEndingFridayKey(isoDate: string): string {
+  const parts = isoDate.slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return isoDate;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  const day = d.getUTCDay(); // 0=Sun, 1=Mon, ..., 5=Fri, 6=Sat
+  const deltaToFriday = day <= 5 ? 5 - day : 6;
+  d.setUTCDate(d.getUTCDate() + deltaToFriday);
+  return d.toISOString().slice(0, 10);
+}
+
+export function resampleCandlesToWeekly(candles: CandlePoint[]): CandlePoint[] {
+  const buckets = new Map<string, CandlePoint>();
+  for (const bar of candles) {
+    const weekKey = getWeekEndingFridayKey(bar.time);
+    const prev = buckets.get(weekKey);
+    if (!prev) {
+      buckets.set(weekKey, { ...bar });
+    } else {
+      prev.high = Math.max(prev.high, bar.high);
+      prev.low = Math.min(prev.low, bar.low);
+      prev.close = bar.close;
+      prev.volume += bar.volume;
+      if (bar.time >= prev.time) {
+        prev.time = bar.time;
+      }
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.time.localeCompare(b.time));
+}
+
+function roundTo(val: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  return Math.round(val * factor) / factor;
+}
+
+export function buildKlineResponseFromStatic(
+  payload: StaticKlineFile,
+  interval: KlineIntervalType,
+): KlineResponse {
+  const seen = new Map<string, CandlePoint>();
+  for (const tuple of payload.bars || []) {
+    if (!Array.isArray(tuple) || tuple.length < 6) continue;
+    const [rawTime, open, high, low, close, volume] = tuple;
+    const time = String(rawTime || '').slice(0, 10);
+    if (!time) continue;
+    seen.set(time, {
+      time,
+      open: Number(open),
+      high: Number(high),
+      low: Number(low),
+      close: Number(close),
+      volume: Number(volume),
+    });
+  }
+  const daily = Array.from(seen.values()).sort((a, b) => a.time.localeCompare(b.time));
+  const candles = interval === 'weekly' ? resampleCandlesToWeekly(daily) : daily;
+  const windows = interval === 'weekly' ? WEEKLY_MA_WINDOWS : DAILY_MA_WINDOWS;
+
+  const ma: Record<string, MaPoint[]> = {};
+  for (const w of windows) {
+    const pts: MaPoint[] = [];
+    let runningSum = 0;
+    for (let i = 0; i < candles.length; i += 1) {
+      runningSum += candles[i].close;
+      if (i >= w) {
+        runningSum -= candles[i - w].close;
+      }
+      if (i >= w - 1) {
+        pts.push({
+          time: candles[i].time,
+          value: roundTo(runningSum / w, 3),
+        });
+      }
+    }
+    ma[`ma${w}`] = pts;
+  }
+
+  const latestClose =
+    candles.length > 0 ? roundTo(candles[candles.length - 1].close, 2) : null;
+  const stopLoss = latestClose !== null ? roundTo(latestClose * 0.93, 2) : null;
+  const baseSource = payload.src || '静态快照';
+  const source =
+    interval === 'weekly'
+      ? baseSource.includes(')')
+        ? baseSource.replace(')', '·周线)')
+        : `${baseSource}(周线)`
+      : baseSource;
+
+  return {
+    market: payload.m,
+    symbol: payload.s,
+    interval,
+    source,
+    candles,
+    ma,
+    latest_close: latestClose,
+    stop_loss_7pct: stopLoss,
+  };
 }
 
 const ASHARE_CSV_COLUMNS = [

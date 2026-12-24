@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createChart, ColorType, LineStyle } from 'lightweight-charts';
-import { AlertCircle, CalendarDays, Loader2, X } from 'lucide-react';
+import { AlertCircle, CalendarDays, ExternalLink, Loader2, X } from 'lucide-react';
 import { api } from '../api/client';
 import {
   KLINE_MA_CONFIG,
@@ -25,6 +25,10 @@ interface KlineModalProps {
   colorScheme: ColorScheme;
   onClose: () => void;
   onInspectAppearance?: () => void;
+  staticKlineLoader?: (interval: KlineIntervalType) => Promise<KlineResponse>;
+  externalUrl?: string;
+  externalLabel?: string;
+  hideAppearanceFetch?: boolean;
 }
 
 export const KlineModal: React.FC<KlineModalProps> = ({
@@ -34,6 +38,10 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   colorScheme,
   onClose,
   onInspectAppearance,
+  staticKlineLoader,
+  externalUrl,
+  externalLabel = '外部行情',
+  hideAppearanceFetch = false,
 }) => {
   const symbol = String(stock.code || stock.symbol || '');
   const defaultInterval: KlineIntervalType = String(stock.pattern_tag || '').startsWith('周线')
@@ -54,7 +62,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   const appearanceStats = stock.appearance_30d ?? fetchedAppearance;
 
   useEffect(() => {
-    if (stock.appearance_30d) return;
+    if (stock.appearance_30d || hideAppearanceFetch) return;
     let active = true;
     api
       .getStockAppearances(market, symbol, asOf, 30)
@@ -67,7 +75,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     return () => {
       active = false;
     };
-  }, [market, symbol, asOf, stock.appearance_30d]);
+  }, [market, symbol, asOf, stock.appearance_30d, hideAppearanceFetch]);
 
   const maConfig = interval === 'weekly' ? WEEKLY_KLINE_MA_CONFIG : KLINE_MA_CONFIG;
   const enabledMa = interval === 'weekly' ? enabledWeeklyMa : enabledDailyMa;
@@ -77,8 +85,10 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     let active = true;
     setLoading(true);
     setError(null);
-    api
-      .getKline(market, symbol, interval)
+    const promise = staticKlineLoader
+      ? staticKlineLoader(interval)
+      : api.getKline(market, symbol, interval);
+    promise
       .then((res) => {
         if (active) setData(res);
       })
@@ -92,7 +102,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     return () => {
       active = false;
     };
-  }, [market, symbol, interval]);
+  }, [market, symbol, interval, staticKlineLoader]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -282,14 +292,27 @@ export const KlineModal: React.FC<KlineModalProps> = ({
               <span className="text-[11px] text-ink-muted">数据源：{data.source}</span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭 K 线弹窗"
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {externalUrl && (
+              <a
+                href={externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-control bg-surface hover:bg-row-hover text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors"
+              >
+                {externalLabel}
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭 K 线弹窗"
+              className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Metrics strip */}
@@ -452,10 +475,21 @@ export const KlineModal: React.FC<KlineModalProps> = ({
           ) : error ? (
             <div
               key="kline-error"
-              className="h-[440px] flex flex-col items-center justify-center gap-2 text-crimson text-xs px-6 text-center"
+              className="h-[440px] flex flex-col items-center justify-center gap-3 text-crimson text-xs px-6 text-center"
             >
               <AlertCircle className="w-5 h-5" />
-              {error}
+              <div>{error}</div>
+              {externalUrl && (
+                <a
+                  href={externalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-medium transition-colors"
+                >
+                  {externalLabel}
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
             </div>
           ) : (
             <div key="kline-chart" ref={chartContainerRef} className="w-full h-[440px]" />
