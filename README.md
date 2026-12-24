@@ -104,3 +104,29 @@
 ## 风险提示
 
 本工具展示的所有选股结果、形态标签、评分及参考止损价，**仅用于个人行情复盘与学习交流，不构成任何投资建议**。股市有风险，买卖请务必独立思考、量力而行。
+
+---
+
+## 在线每日选股日报（GitHub Pages 自动发布）
+
+仓库内置了 GitHub Actions + GitHub Pages 自动选股日报方案，会将每日 7 套策略的结果与**近 30 日上榜统计**发布为独立的静态网页（数据存放在 `gh-pages` 分支，不会污染 `master`）：
+
+- **A 股定时任务**（`.github/workflows/daily-ashare.yml`）：周一至周五 **15:30（北京时间 / 07:30 UTC）** 自动运行，先检测上证指数是否开市，休市日自动跳过。
+- **美股定时任务**（`.github/workflows/daily-us.yml`）：周一至周五 **22:45（北京时间 / 14:45 UTC）** 自动运行（冬令时为美股开盘后 15 分钟、夏令时为开盘后 75 分钟，页面会标注「盘中快照」），先检测 SPY 是否开市，休市日自动跳过。
+- **界面部署**（`.github/workflows/deploy-pages.yml`）：`frontend/` 更新并推送到 `master` 时自动重新构建静态前端，同时保留 `gh-pages` 上的 `data/` 历史数据。
+
+### 首次开启步骤（只需操作一次）
+
+1. 将当前代码推送到 GitHub `master` 分支。
+2. 打开仓库 **Settings → Pages**，在 **Build and deployment → Source** 中选择 **Deploy from a branch**，分支选择 **`gh-pages`**、目录选择 **`/ (root)`** 并保存（若尚无 `gh-pages` 分支，先执行下一步生成后再选即可）。
+3. 进入仓库 **Actions** 页面，手动运行一次 **Daily A-Share Screener**、**Daily US Screener**（周末/节假日测试保持勾选「跳过开市检测」），即可访问 `https://robertcxc.github.io/givemimoney/`。
+
+### 网页端支持的功能
+
+- A 股 / 美股切换、历史交易日回看（默认保留近 180 天快照）
+- 7 套策略共振汇总、各策略独立漏斗与形态分布图
+- **近 30 日去重上榜天数、连续上榜天数**及逐日上榜明细弹窗
+- 搜索、板块/形态/频次筛选、排序、浏览器端导出 CSV / 纯代码文件
+- 点击标的跳转东方财富（A 股）/ TradingView（美股）查看 K 线
+
+> 注意：由于 GitHub Actions 运行在海外节点，A 股国内行情接口偶尔可能出现限流或波动，建议首次部署后手动跑一次确认连通性与耗时；此外 GitHub `schedule` 定时任务通常会有数分钟延迟，属正常现象。

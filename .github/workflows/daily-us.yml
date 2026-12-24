@@ -1,0 +1,114 @@
+name: Daily US Screener
+
+on:
+  schedule:
+    # 周一至周五 14:45 UTC = 北京时间 22:45（美股冬令时开盘后15分钟 / 夏令时开盘后75分钟）
+    - cron: '45 14 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      skip_holiday_check:
+        description: '跳过开市检测（周末/节假日手动测试时保持勾选）'
+        type: boolean
+        default: true
+      top:
+        description: '每个策略保留 Top N（0 表示全部，默认 30）'
+        type: string
+        default: '30'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gh-pages-publish
+  cancel-in-progress: false
+
+jobs:
+  run-us:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Checkout existing gh-pages branch
+        id: checkout_pages
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: ghpages
+          fetch-depth: 1
+
+      - name: Initialize gh-pages workspace if missing
+        if: steps.checkout_pages.outcome == 'failure'
+        run: |
+          mkdir -p ghpages
+          git -C ghpages init -b gh-pages
+          git -C ghpages remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas requests yfinance pydantic python-dotenv
+
+      - name: Run 7-strategy US screener
+        id: screener
+        working-directory: repo
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SKIP_HOLIDAY: ${{ inputs.skip_holiday_check }}
+          INPUT_TOP: ${{ inputs.top }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_SKIP_HOLIDAY" = "true" ]; then
+            EXTRA_ARGS="--skip-holiday-check"
+          fi
+          TOP_N="30"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TOP" ]; then
+            TOP_N="$INPUT_TOP"
+          fi
+          python scripts/daily_screener.py \
+            --market us \
+            --data-dir "$GITHUB_WORKSPACE/ghpages/data" \
+            --top "$TOP_N" \
+            $EXTRA_ARGS
+
+      - name: Set up Node.js (only when site not built yet)
+        if: steps.screener.outputs.updated == 'true' && hashFiles('ghpages/index.html') == ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: repo/frontend/package-lock.json
+
+      - name: Build static Pages frontend (if missing)
+        if: steps.screener.outputs.updated == 'true' && hashFiles('ghpages/index.html') == ''
+        working-directory: repo/frontend
+        run: |
+          npm ci
+          npm run build:pages
+          cp -r pages-dist/* "$GITHUB_WORKSPACE/ghpages/"
+
+      - name: Commit and publish to gh-pages
+        if: steps.screener.outputs.updated == 'true'
+        working-directory: ghpages
+        run: |
+          touch .nojekyll
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to publish."
+            exit 0
+          fi
+          git commit -m "chore(data): update us report ${{ steps.screener.outputs.trade_date }}"
+          git push origin gh-pages

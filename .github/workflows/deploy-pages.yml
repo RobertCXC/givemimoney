@@ -1,0 +1,76 @@
+name: Deploy Pages UI
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/deploy-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gh-pages-publish
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Checkout existing gh-pages branch
+        id: checkout_pages
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: ghpages
+          fetch-depth: 1
+
+      - name: Initialize gh-pages workspace if missing
+        if: steps.checkout_pages.outcome == 'failure'
+        run: |
+          mkdir -p ghpages
+          git -C ghpages init -b gh-pages
+          git -C ghpages remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: repo/frontend/package-lock.json
+
+      - name: Build static GitHub Pages dashboard
+        working-directory: repo/frontend
+        run: |
+          npm ci
+          npm run build:pages
+
+      - name: Sync built UI while preserving data/
+        run: |
+          find ghpages -mindepth 1 -maxdepth 1 ! -name '.git' ! -name 'data' ! -name '.nojekyll' -exec rm -rf {} +
+          cp -r repo/frontend/pages-dist/* ghpages/
+          touch ghpages/.nojekyll
+
+      - name: Commit and push gh-pages
+        working-directory: ghpages
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No UI changes to deploy."
+            exit 0
+          fi
+          git commit -m "chore(pages): deploy static web dashboard"
+          git push origin gh-pages

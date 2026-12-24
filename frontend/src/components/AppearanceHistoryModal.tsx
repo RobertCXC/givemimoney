@@ -29,6 +29,8 @@ interface AppearanceHistoryModalProps {
   colorScheme: ColorScheme;
   onClose: () => void;
   onOpenKline?: () => void;
+  klineButtonLabel?: string;
+  staticHistoryLoader?: () => Promise<StockAppearanceHistoryResponse>;
 }
 
 export const AppearanceHistoryModal: React.FC<AppearanceHistoryModalProps> = ({
@@ -40,6 +42,8 @@ export const AppearanceHistoryModal: React.FC<AppearanceHistoryModalProps> = ({
   colorScheme,
   onClose,
   onOpenKline,
+  klineButtonLabel = '查看交互式 K 线',
+  staticHistoryLoader,
 }) => {
   const [data, setData] = useState<StockAppearanceHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -49,8 +53,10 @@ export const AppearanceHistoryModal: React.FC<AppearanceHistoryModalProps> = ({
     let active = true;
     setLoading(true);
     setError(null);
-    api
-      .getStockAppearances(market, symbol, asOf, 30)
+    const promise = staticHistoryLoader
+      ? staticHistoryLoader()
+      : api.getStockAppearances(market, symbol, asOf, 30);
+    promise
       .then((res) => {
         if (active) setData(res);
       })
@@ -63,7 +69,7 @@ export const AppearanceHistoryModal: React.FC<AppearanceHistoryModalProps> = ({
     return () => {
       active = false;
     };
-  }, [market, symbol, asOf]);
+  }, [market, symbol, asOf, staticHistoryLoader]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -295,7 +301,7 @@ export const AppearanceHistoryModal: React.FC<AppearanceHistoryModalProps> = ({
               className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer"
             >
               <CandlestickChart className="w-3.5 h-3.5" />
-              查看交互式 K 线
+              {klineButtonLabel}
             </button>
           </div>
         )}

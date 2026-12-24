@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
+import { downloadRunCodes, downloadRunCsv } from '../utils/staticExport';
 import { AppearanceBadge } from './AppearanceBadge';
 import {
   FALLBACK_STRATEGIES,
@@ -27,10 +28,11 @@ interface ResultsTableProps {
   run: RunDetail;
   strategies?: StrategyInfo[];
   colorScheme: ColorScheme;
+  staticMode?: boolean;
   onSelectStock: (stock: StockRow) => void;
   onInspectAppearance?: (stock: StockRow) => void;
-  onOpenLongbridgeSync: () => void;
-  onAddStocksToTheme: (stocks: { symbol: string; name: string }[]) => void;
+  onOpenLongbridgeSync?: () => void;
+  onAddStocksToTheme?: (stocks: { symbol: string; name: string }[]) => void;
 }
 
 type SortKey =
@@ -52,6 +54,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   run,
   strategies = FALLBACK_STRATEGIES,
   colorScheme,
+  staticMode = false,
   onSelectStock,
   onInspectAppearance,
   onOpenLongbridgeSync,
@@ -208,7 +211,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         name: String(r.name || ''),
       }))
       .filter((item) => item.symbol);
-    if (chosen.length > 0) {
+    if (chosen.length > 0 && onAddStocksToTheme) {
       onAddStocksToTheme(chosen);
     }
   };
@@ -313,7 +316,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 
         {/* Right Actions */}
         <div className="flex flex-wrap items-center gap-2">
-          {selectedCodes.size > 0 && (
+          {!staticMode && selectedCodes.size > 0 && onAddStocksToTheme && (
             <button
               type="button"
               onClick={handleBatchAddSelected}
@@ -324,31 +327,54 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
             </button>
           )}
 
-          <a
-            href={api.getExportUrl(run.id, 'csv')}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors"
-          >
-            <Download className="w-3.5 h-3.5" />
-            导出 CSV
-          </a>
+          {staticMode ? (
+            <>
+              <button
+                type="button"
+                onClick={() => downloadRunCsv(run)}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导出 CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadRunCodes(run)}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                导出代码
+              </button>
+            </>
+          ) : (
+            <>
+              <a
+                href={api.getExportUrl(run.id, 'csv')}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导出 CSV
+              </a>
 
-          <a
-            href={api.getExportUrl(run.id, 'codes')}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            导出代码
-          </a>
+              <a
+                href={api.getExportUrl(run.id, 'codes')}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                导出代码
+              </a>
 
-          {run.market === 'us' && (
-            <button
-              type="button"
-              onClick={onOpenLongbridgeSync}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-brand-tint hover:bg-brand hover:text-white text-brand transition-colors cursor-pointer"
-            >
-              <Send className="w-3.5 h-3.5" />
-              同步到长桥自选
-            </button>
+              {run.market === 'us' && onOpenLongbridgeSync && (
+                <button
+                  type="button"
+                  onClick={onOpenLongbridgeSync}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-brand-tint hover:bg-brand hover:text-white text-brand transition-colors cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  同步到长桥自选
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -358,16 +384,18 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 z-10 bg-[#F9FAFB]">
             <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
-              <th className="py-3 px-3.5 w-8">
-                <input
-                  type="checkbox"
-                  checked={allFilteredSelected}
-                  onChange={toggleSelectAllFiltered}
-                  title="全选当前列表"
-                  aria-label="全选当前列表"
-                  className="rounded border-control accent-brand cursor-pointer"
-                />
-              </th>
+              {!staticMode && (
+                <th className="py-3 px-3.5 w-8">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    title="全选当前列表"
+                    aria-label="全选当前列表"
+                    className="rounded border-control accent-brand cursor-pointer"
+                  />
+                </th>
+              )}
               <th className="py-3 px-3.5">#</th>
               <th className="py-3 px-3.5">代码 / 名称</th>
               <th
@@ -502,15 +530,17 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                       checked ? 'bg-brand-tint/50 hover:bg-brand-tint/70' : 'hover:bg-row-hover'
                     }`}
                   >
-                    <td className="py-3 px-3.5" onClick={(e) => e.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleSelectCode(code)}
-                        aria-label={`选择 ${code} ${row.name}`}
-                        className="rounded border-control accent-brand cursor-pointer"
-                      />
-                    </td>
+                    {!staticMode && (
+                      <td className="py-3 px-3.5" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSelectCode(code)}
+                          aria-label={`选择 ${code} ${row.name}`}
+                          className="rounded border-control accent-brand cursor-pointer"
+                        />
+                      </td>
+                    )}
                     <td className="py-3 px-3.5 font-mono tabular-nums text-ink-muted">
                       {idx + 1}
                     </td>
@@ -636,18 +666,20 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                     </td>
                     <td className="py-3 px-3.5 text-center whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onAddStocksToTheme([{ symbol: code, name: String(row.name || code) }]);
-                          }}
-                          className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg bg-surface hover:bg-brand-tint text-[11px] font-medium text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
-                          title="加入细分主题"
-                        >
-                          <Plus className="w-3 h-3" />
-                          主题
-                        </button>
+                        {!staticMode && onAddStocksToTheme && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAddStocksToTheme([{ symbol: code, name: String(row.name || code) }]);
+                            }}
+                            className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg bg-surface hover:bg-brand-tint text-[11px] font-medium text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
+                            title="加入细分主题"
+                          >
+                            <Plus className="w-3 h-3" />
+                            主题
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -655,7 +687,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                             onSelectStock(row);
                           }}
                           className="p-1.5 rounded-lg bg-surface hover:bg-brand-tint text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
-                          title="查看交互式 K 线与多均线"
+                          title={staticMode ? (isAshare ? '在东方财富打开行情 K 线' : '在 TradingView 打开行情 K 线') : '查看交互式 K 线与多均线'}
                           aria-label={`查看 ${code} K线`}
                         >
                           <CandlestickChart className="w-3.5 h-3.5" />
