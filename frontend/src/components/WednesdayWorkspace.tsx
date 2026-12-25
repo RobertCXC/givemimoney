@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   ChevronDown,
@@ -7,10 +7,12 @@ import {
   FileText,
   LineChart,
   Play,
+  RefreshCw,
   Search,
   Sparkles,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
 import { TaskProgressBar } from './TaskProgressBar';
 import type {
   ColorScheme,
@@ -34,6 +36,10 @@ type SortKey =
   | 'mon_vol_rank'
   | 'close'
   | 'change_pct'
+  | 'live_price'
+  | 'live_change_pct'
+  | 'live_vol'
+  | 'live_vs_mon_ratio'
   | 'mon_vol'
   | 'tue_vol'
   | 'wed_vol'
@@ -86,6 +92,8 @@ interface PoolTableProps {
   runId: number;
   weekMonday: string;
   isStatic?: boolean;
+  liveQuotes?: Record<string, LiveQuote>;
+  liveControls?: React.ReactNode;
   colorScheme: ColorScheme;
   defaultSortKey: SortKey;
   onOpenKline: (stock: StockRow) => void;
@@ -153,6 +161,8 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
   runId,
   weekMonday,
   isStatic,
+  liveQuotes,
+  liveControls,
   colorScheme,
   defaultSortKey,
   onOpenKline,
@@ -160,6 +170,20 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>(defaultSortKey);
   const [sortAsc, setSortAsc] = useState(false);
+
+  const showLiveCols = Boolean(liveQuotes && Object.keys(liveQuotes).length > 0);
+
+  const getSortValue = (r: WednesdayStockRow, key: SortKey): number | null => {
+    const lq = liveQuotes?.[r.code];
+    if (key === 'live_price') return lq ? lq.price : null;
+    if (key === 'live_change_pct') return lq ? lq.changePct : null;
+    if (key === 'live_vol') return lq ? lq.volumeHand : null;
+    if (key === 'live_vs_mon_ratio') {
+      return lq && r.mon_vol > 0 ? lq.volumeHand / r.mon_vol : null;
+    }
+    const v = r[key];
+    return v == null ? null : Number(v);
+  };
 
   const filteredAndSorted = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -173,15 +197,15 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
       : rows;
 
     return [...filtered].sort((a, b) => {
-      const va = a[sortKey];
-      const vb = b[sortKey];
+      const va = getSortValue(a, sortKey);
+      const vb = getSortValue(b, sortKey);
       if (va == null && vb == null) return 0;
       if (va == null) return 1;
       if (vb == null) return -1;
-      const diff = Number(va) - Number(vb);
+      const diff = va - vb;
       return sortAsc ? diff : -diff;
     });
-  }, [rows, search, sortKey, sortAsc]);
+  }, [rows, search, sortKey, sortAsc, liveQuotes]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -205,6 +229,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
           <p className="text-xs text-ink-muted mt-0.5">{subtitle}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {liveControls}
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -288,6 +313,34 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                 >
                   周三涨跌{renderSortArrow('change_pct')}
                 </th>
+                {showLiveCols && (
+                  <>
+                    <th
+                      onClick={() => handleSort('live_price')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                    >
+                      实时价{renderSortArrow('live_price')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('live_change_pct')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                    >
+                      实时涨跌{renderSortArrow('live_change_pct')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('live_vol')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                    >
+                      实时成交量{renderSortArrow('live_vol')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('live_vs_mon_ratio')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                    >
+                      实时/周一{renderSortArrow('live_vs_mon_ratio')}
+                    </th>
+                  </>
+                )}
                 <th
                   onClick={() => handleSort('mon_vol')}
                   className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
@@ -328,7 +381,11 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
-              {filteredAndSorted.map((row) => (
+              {filteredAndSorted.map((row) => {
+                const lq = liveQuotes?.[row.code];
+                const liveRatio =
+                  lq && row.mon_vol > 0 ? lq.volumeHand / row.mon_vol : null;
+                return (
                 <tr
                   key={row.code}
                   onClick={() => onOpenKline(toStockRow(row))}
@@ -357,6 +414,27 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                   >
                     {formatPct(row.change_pct)}
                   </td>
+                  {showLiveCols && (
+                    <>
+                      <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
+                        {lq ? lq.price.toFixed(2) : '-'}
+                      </td>
+                      <td
+                        className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${pctColorClass(
+                          lq?.changePct,
+                          colorScheme,
+                        )}`}
+                      >
+                        {lq ? formatPct(lq.changePct) : '-'}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary bg-brand/5">
+                        {lq ? formatVolumeWanShou(lq.volumeHand) : '-'}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand bg-brand/5">
+                        {liveRatio != null ? `${liveRatio.toFixed(2)}x` : '-'}
+                      </td>
+                    </>
+                  )}
                   <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
                     {formatVolumeWanShou(row.mon_vol)}
                   </td>
@@ -389,7 +467,8 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -411,6 +490,51 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const [selectedWeekMonday, setSelectedWeekMonday] = useState<string>('');
   const [tuesdayExpanded, setTuesdayExpanded] = useState(false);
   const [wednesdayExpanded, setWednesdayExpanded] = useState(false);
+
+  const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveQuote>>({});
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveUpdatedAt, setLiveUpdatedAt] = useState<string | null>(null);
+  const [liveSource, setLiveSource] = useState<string | null>(null);
+  const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
+
+  const handleRefreshLive = useCallback(async () => {
+    if (!detail || detail.overlap_pool.length === 0) return;
+    setLiveLoading(true);
+    setLiveError(null);
+    try {
+      const { quotes, source } = await fetchLiveQuotes(
+        detail.overlap_pool.map((r) => ({ code: r.code, tx_symbol: r.tx_symbol })),
+      );
+      setLiveQuotes(quotes);
+      setLiveSource(source);
+      const now = new Date();
+      setLiveUpdatedAt(
+        now.toLocaleTimeString('zh-CN', { hour12: false }),
+      );
+    } catch (err: unknown) {
+      setLiveError(err instanceof Error ? err.message : '实时行情刷新失败');
+    } finally {
+      setLiveLoading(false);
+    }
+  }, [detail]);
+
+  useEffect(() => {
+    setLiveQuotes({});
+    setLiveUpdatedAt(null);
+    setLiveSource(null);
+    setLiveError(null);
+  }, [detail?.week_monday]);
+
+  useEffect(() => {
+    if (refreshIntervalSec <= 0 || !detail || detail.overlap_pool.length === 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void handleRefreshLive();
+    }, refreshIntervalSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [refreshIntervalSec, detail, handleRefreshLive]);
 
   const isRunning = activeTask?.status === 'running';
   const isWednesdayTaskRunning = isRunning && activeTask?.strategy === 'wednesday_see';
@@ -568,15 +692,50 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             </section>
 
             {/* Default Visible: Overlap Pool */}
-            <section className="bg-surface border border-hairline rounded-xl p-4">
+            <section className="bg-surface border border-hairline rounded-xl p-4 space-y-2">
+              {liveError && (
+                <div className="px-3 py-2 rounded-lg bg-crimson/10 border border-crimson/30 text-xs text-crimson">
+                  {liveError}
+                </div>
+              )}
               <WednesdayPoolTable
                 title={`周二池 ∩ 周三池 重合标的（${detail.overlap_pool.length} 只）`}
-                subtitle={`同时满足「周二(${detail.tue_date})成交量 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交量 > 周一(${detail.mon_date})」`}
+                subtitle={`同时满足「周二(${detail.tue_date})成交量 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交量 > 周一(${detail.mon_date})」${
+                  liveUpdatedAt ? ` · ${liveSource || '实时'}更新于 ${liveUpdatedAt}` : ''
+                }`}
                 rows={detail.overlap_pool}
                 poolType="overlap"
                 runId={detail.id}
                 weekMonday={detail.week_monday}
                 isStatic={isStatic}
+                liveQuotes={liveQuotes}
+                liveControls={
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={liveLoading || detail.overlap_pool.length === 0}
+                      onClick={() => void handleRefreshLive()}
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${liveLoading ? 'animate-spin' : ''}`} />
+                      {liveLoading ? '刷新中...' : '刷新实时行情'}
+                    </button>
+                    <select
+                      value={refreshIntervalSec}
+                      onChange={(e) =>
+                        setRefreshIntervalSec(Number(e.target.value) as 0 | 10 | 30 | 60)
+                      }
+                      aria-label="自动刷新间隔"
+                      title="自动刷新间隔"
+                      className="h-8 px-2 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
+                    >
+                      <option value={0}>手动刷新</option>
+                      <option value={10}>每 10 秒</option>
+                      <option value={30}>每 30 秒</option>
+                      <option value={60}>每 60 秒</option>
+                    </select>
+                  </div>
+                }
                 colorScheme={colorScheme}
                 defaultSortKey="wed_vs_mon_ratio"
                 onOpenKline={onOpenKline}
