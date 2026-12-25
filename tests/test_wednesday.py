@@ -119,3 +119,42 @@ def test_wednesday_api_and_export(tmp_path: Path):
     codes_resp = client.get(f"/api/wednesday/{run_id}/export?pool=overlap&format=codes")
     assert codes_resp.status_code == 200
     assert codes_resp.text.strip() == "600001"
+
+
+def test_daily_wednesday_script(monkeypatch, tmp_path: Path):
+    from scripts import daily_wednesday
+
+    monkeypatch.setattr(
+        "scripts.daily_wednesday.execute_wednesday_screening",
+        lambda **kwargs: {
+            "week_monday": "2026-12-21",
+            "mon_date": "2026-12-21",
+            "tue_date": "2026-12-22",
+            "wed_date": "2026-12-23",
+            "available_weeks": [],
+            "data_source": "腾讯财经",
+            "duration_sec": 1.2,
+            "stats": {
+                "universe_count": 5000,
+                "monday_top_count": 1000,
+                "tuesday_pool_count": 1,
+                "wednesday_pool_count": 1,
+                "overlap_count": 1,
+            },
+            "overlap_pool": [{"code": "600001", "name": "主板重合", "board": "沪主板", "mon_vol_rank": 1, "close": 11.2, "tue_vs_mon_ratio": 1.4, "wed_vs_mon_ratio": 1.6}],
+            "tuesday_pool": [],
+            "wednesday_pool": [],
+        },
+    )
+    monkeypatch.setattr(
+        "ashare_screener.fetch_kline_with_fallback",
+        lambda item, days=420, cancel_event=None: (item, _make_kline_df(5000.0, 7000.0, 8000.0), "tx"),
+    )
+
+    data_dir = tmp_path / "data"
+    rc = daily_wednesday.main(["--data-dir", str(data_dir), "--skip-holiday-check"])
+    assert rc == 0
+    assert (data_dir / "wednesday" / "2026-12-21.json").is_file()
+    assert (data_dir / "wednesday_manifest.json").is_file()
+    assert (data_dir / "ashare" / "kline" / "600001.json").is_file()
+

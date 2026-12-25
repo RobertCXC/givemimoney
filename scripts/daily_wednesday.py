@@ -131,17 +131,17 @@ def main(argv: list[str] | None = None) -> int:
     _write_json(data_dir / "wednesday_manifest.json", manifest)
 
     if not args.skip_kline_export:
-        codes = [
-            str(r["code"])
-            for r in (detail.get("overlap_pool") or [])
-            if r.get("code")
-        ]
-        if codes:
+        overlap_rows = detail.get("overlap_pool") or []
+        if overlap_rows:
             export_kline_snapshots(
                 market="ashare",
-                codes=codes,
                 data_dir=data_dir,
+                batch={
+                    "trade_date": detail["wed_date"],
+                    "resonance_results": overlap_rows,
+                },
                 workers=min(12, args.workers),
+                use_proxy=args.use_proxy,
             )
 
     _append_step_summary(detail)
