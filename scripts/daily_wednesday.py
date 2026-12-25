@@ -45,6 +45,7 @@ def _update_wednesday_manifest(wed_dir: Path) -> list[dict[str, object]]:
                 "tuesday_count": int(stats.get("tuesday_pool_count") or len(data.get("tuesday_pool") or [])),
                 "wednesday_count": int(stats.get("wednesday_pool_count") or len(data.get("wednesday_pool") or [])),
                 "monday_top_count": int(stats.get("monday_top_count") or 1000),
+                "monday_pool_count": int(stats.get("monday_pool_count") or stats.get("monday_top_count") or 1000),
                 "created_at": data.get("created_at") or "",
             }
         )
@@ -58,12 +59,13 @@ def _append_step_summary(detail: dict[str, object]) -> None:
         return
     stats = detail.get("stats") or {}
     overlap = detail.get("overlap_pool") or []
+    monday_top = stats.get("monday_top_count", 0)
+    monday_pool = stats.get("monday_pool_count", monday_top)
     lines = [
-        f"## 周三见 A 股成交额放大交集筛选（{detail['mon_date']} ~ {detail['wed_date']}）",
+        f"## 周三见 A 股筛选结果（{detail['mon_date']} ~ {detail['wed_date']}）",
         "",
         f"- **数据源**：{detail.get('data_source') or '-'} | **耗时**：{detail.get('duration_sec')}s",
-        f"- **全 A 有效池**：{stats.get('universe_count', 0)} 只 → **周一成交额 Top 1000**：{stats.get('monday_top_count', 0)} 只",
-        f"- **周二池（>周一）**：{len(detail.get('tuesday_pool') or [])} 只 | **周三池（>周一）**：{len(detail.get('wednesday_pool') or [])} 只 | **两池重合**：**{len(overlap)} 只**",
+        f"- **全 A 有效池**：{stats.get('universe_count', 0)} 只 → **周一成交额 Top {monday_top}** → **周一池（最高价 > 前交易日）**：{monday_pool} 只 → **最终入选**：**{len(overlap)} 只**",
         "",
     ]
     if overlap:

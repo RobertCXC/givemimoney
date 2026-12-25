@@ -695,6 +695,8 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
             "close",
             "change_pct",
             "mon_amount_rank",
+            "prev_high",
+            "mon_high",
             "mon_amount",
             "tue_amount",
             "wed_amount",

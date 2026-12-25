@@ -583,6 +583,8 @@ export interface WednesdayStockRow {
   tue_date: string;
   wed_date: string;
   mon_amount_rank?: number;
+  prev_high?: number | null;
+  mon_high?: number | null;
   mon_amount?: number;
   tue_amount?: number | null;
   wed_amount?: number | null;
@@ -614,6 +616,7 @@ export interface WednesdayRunDetail {
     kline_ok?: number;
     kline_fail?: number;
     monday_top_count?: number;
+    monday_pool_count?: number;
     tuesday_pool_count?: number;
     wednesday_pool_count?: number;
     overlap_count?: number;

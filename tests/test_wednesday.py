@@ -19,13 +19,17 @@ def _make_kline_df(
     vol_mon: float = 1000.0,
     vol_tue: float = 1000.0,
     vol_wed: float = 1000.0,
+    high_prev: float = 10.2,
+    high_mon: float = 10.6,
+    high_tue: float = 10.9,
+    high_wed: float = 11.3,
 ) -> pd.DataFrame:
     return pd.DataFrame(
         [
-            {"date": "2026-12-18", "open": 10.0, "close": 10.0, "high": 10.2, "low": 9.8, "volume": 1000.0, "amount": 1e8},
-            {"date": "2026-12-21", "open": 10.0, "close": 10.5, "high": 10.6, "low": 9.9, "volume": vol_mon, "amount": amt_mon},
-            {"date": "2026-12-22", "open": 10.5, "close": 10.8, "high": 10.9, "low": 10.4, "volume": vol_tue, "amount": amt_tue},
-            {"date": "2026-12-23", "open": 10.8, "close": 11.2, "high": 11.3, "low": 10.7, "volume": vol_wed, "amount": amt_wed},
+            {"date": "2026-12-18", "open": 10.0, "close": 10.0, "high": high_prev, "low": 9.8, "volume": 1000.0, "amount": 1e8},
+            {"date": "2026-12-21", "open": 10.0, "close": 10.5, "high": high_mon, "low": 9.9, "volume": vol_mon, "amount": amt_mon},
+            {"date": "2026-12-22", "open": 10.5, "close": 10.8, "high": high_tue, "low": 10.4, "volume": vol_tue, "amount": amt_tue},
+            {"date": "2026-12-23", "open": 10.8, "close": 11.2, "high": high_wed, "low": 10.7, "volume": vol_wed, "amount": amt_wed},
         ]
     )
 
@@ -33,17 +37,27 @@ def _make_kline_df(
 def test_wednesday_screening_by_amount_and_exclusions(monkeypatch, tmp_path: Path):
     raw_rows = [
         {"code": "600001", "tx_symbol": "sh600001", "em_secid": "1.600001", "name": "主板重合", "board": "沪主板", "state": "", "mcap_yuan": 1e10},
+        {"code": "600002", "tx_symbol": "sh600002", "em_secid": "1.600002", "name": "周一未新高", "board": "沪主板", "state": "", "mcap_yuan": 1e10},
         {"code": "300001", "tx_symbol": "sz300001", "em_secid": "0.300001", "name": "创业仅周二", "board": "创业板", "state": "", "mcap_yuan": 1e10},
         {"code": "688001", "tx_symbol": "sh688001", "em_secid": "1.688001", "name": "科创仅周三", "board": "科创板", "state": "", "mcap_yuan": 1e10},
         {"code": "000001", "tx_symbol": "sz000001", "em_secid": "0.000001", "name": "*ST风险", "board": "深主板", "state": "", "mcap_yuan": 1e10},
         {"code": "830001", "tx_symbol": "bj830001", "em_secid": "0.830001", "name": "北交测试", "board": "北交所", "state": "", "mcap_yuan": 1e10},
     ]
 
-    # Note: 600001 has shrinking share volume (5000 -> 4000 -> 3000) but rising turnover amount (5e8 -> 7e8 -> 8e8).
-    # Screening must follow turnover amount, not volume.
+    # Note: 600001 has shrinking share volume (5000 -> 4000 -> 3000) but rising turnover amount (5e8 -> 7e8 -> 8e8),
+    # and does NOT require high_wed > high_tue > high_mon (e.g. high_tue < high_mon, high_wed < high_tue is fine).
+    # 600002 has rising turnover (5.5e8 -> 8e8 -> 9e8) but mon_high <= prev_high, so excluded from Monday pool.
     kline_map = {
         "sh000001": _make_kline_df(1e11, 1e11, 1e11),
-        "sh600001": _make_kline_df(5e8, 7e8, 8e8, vol_mon=5000.0, vol_tue=4000.0, vol_wed=3000.0),
+        "sh600001": _make_kline_df(
+            5e8, 7e8, 8e8,
+            vol_mon=5000.0, vol_tue=4000.0, vol_wed=3000.0,
+            high_prev=10.2, high_mon=10.6, high_tue=10.4, high_wed=10.3,
+        ),
+        "sh600002": _make_kline_df(
+            5.5e8, 8e8, 9e8,
+            high_prev=10.8, high_mon=10.8, high_tue=11.0, high_wed=11.2,
+        ),
         "sz300001": _make_kline_df(6e8, 9e8, 4e8, vol_mon=9000.0, vol_tue=5000.0, vol_wed=12000.0),
         "sh688001": _make_kline_df(4e8, 3e8, 6e8),
         "sz000001": _make_kline_df(9e8, 12e8, 15e8),  # ST excluded
@@ -65,10 +79,14 @@ def test_wednesday_screening_by_amount_and_exclusions(monkeypatch, tmp_path: Pat
     assert res["mon_date"] == "2026-12-21"
     assert res["tue_date"] == "2026-12-22"
     assert res["wed_date"] == "2026-12-23"
-    assert res["stats"]["universe_count"] == 3
+    assert res["stats"]["universe_count"] == 4
+    assert res["stats"]["monday_top_count"] == 4
+    assert res["stats"]["monday_pool_count"] == 3  # 600002 excluded since mon_high <= prev_high
     assert [r["code"] for r in res["overlap_pool"]] == ["600001"]
     assert res["overlap_pool"][0]["mon_amount"] == 5e8
-    assert res["overlap_pool"][0]["mon_amount_rank"] == 2  # ranked behind 300001 (6e8)
+    assert res["overlap_pool"][0]["mon_amount_rank"] == 3  # ranked behind 300001 (6e8) and 600002 (5.5e8)
+    assert res["overlap_pool"][0]["prev_high"] == 10.2
+    assert res["overlap_pool"][0]["mon_high"] == 10.6
     assert res["overlap_pool"][0]["tue_vs_mon_ratio"] == 1.4
     assert res["overlap_pool"][0]["wed_vs_mon_ratio"] == 1.6
     assert sorted(r["code"] for r in res["tuesday_pool"]) == ["300001", "600001"]

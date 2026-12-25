@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
-  ChevronDown,
-  ChevronRight,
   Download,
   FileText,
   LineChart,
@@ -125,6 +123,8 @@ function downloadStaticWednesdayExport(
       'close',
       'change_pct',
       'mon_amount_rank',
+      'prev_high',
+      'mon_high',
       'mon_amount',
       'tue_amount',
       'wed_amount',
@@ -558,8 +558,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
 }) => {
   const [useProxy, setUseProxy] = useState(false);
   const [selectedWeekMonday, setSelectedWeekMonday] = useState<string>('');
-  const [tuesdayExpanded, setTuesdayExpanded] = useState(false);
-  const [wednesdayExpanded, setWednesdayExpanded] = useState(false);
 
   const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveQuote>>({});
   const [liveLoading, setLiveLoading] = useState(false);
@@ -626,15 +624,16 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                 <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-brand/10 text-brand">
                   <Sparkles className="w-3.5 h-3.5" />
                 </span>
-                <h2 className="text-base font-semibold text-ink">周三见 · A 股周内成交额放大交集筛选</h2>
+                <h2 className="text-base font-semibold text-ink">周三见 · A 股成交额放大筛选</h2>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-canvas border border-hairline text-ink-secondary">
                   主板 + 创业板 + 科创板 · 剔除 ST / 北交所
                 </span>
               </div>
               <p className="text-xs text-ink-secondary">
-                每周一重置：提取周一成交金额 <strong className="text-ink">Top 1000</strong> 作为基准池，分别筛选
-                <strong className="text-ink"> 周二成交金额 &gt; 周一（周二池）</strong> 与
-                <strong className="text-ink"> 周三成交金额 &gt; 周一（周三池）</strong>，默认展示两池重合标的。
+                每周一重置：提取周一成交金额 <strong className="text-ink">Top 1000</strong> 中
+                <strong className="text-ink"> 周一最高价 &gt; 上一交易日最高价</strong> 的标的作为
+                <strong className="text-ink"> 周一池</strong>，再筛选出
+                <strong className="text-ink"> 周二、周三成交金额均 &gt; 周一</strong> 的最终标的。
               </p>
             </div>
 
@@ -707,14 +706,14 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             <div className="max-w-md mx-auto space-y-2">
               <p className="text-sm font-medium text-ink">尚未运行「周三见」筛选</p>
               <p className="text-xs text-ink-muted">
-                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线并自动提取本周一成交额 Top 1000、周二池、周三池及重合结果。
+                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线，从周一成交额 Top 1000 中筛出周一最高价高于前一交易日的标的，并输出周二、周三均放量的最终结果。
               </p>
             </div>
           </section>
         ) : (
           <>
             {/* Summary Metrics */}
-            <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="bg-surface border border-hairline rounded-xl p-3">
                 <div className="text-[11px] text-ink-muted">基准周交易日</div>
                 <div className="text-xs font-semibold text-ink mt-1 tabular-nums">
@@ -726,9 +725,9 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               </div>
 
               <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">周一成交金额 Top 1000</div>
+                <div className="text-[11px] text-ink-muted">周一池（Top {stats.monday_top_count ?? 1000} ∩ 周一创前日新高）</div>
                 <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
-                  {stats.monday_top_count ?? 1000}
+                  {stats.monday_pool_count ?? stats.monday_top_count ?? 1000}
                   <span className="text-xs font-normal text-ink-muted ml-1">只</span>
                 </div>
                 <div className="text-[11px] text-ink-muted">
@@ -736,35 +735,19 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                 </div>
               </div>
 
-              <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">周二池（成交额 &gt; 周一）</div>
-                <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
-                  {detail.tuesday_pool.length}
-                  <span className="text-xs font-normal text-ink-muted ml-1">只</span>
-                </div>
-                <div className="text-[11px] text-ink-muted">周二 {detail.tue_date}</div>
-              </div>
-
-              <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">周三池（成交额 &gt; 周一）</div>
-                <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
-                  {detail.wednesday_pool.length}
-                  <span className="text-xs font-normal text-ink-muted ml-1">只</span>
-                </div>
-                <div className="text-[11px] text-ink-muted">周三 {detail.wed_date}</div>
-              </div>
-
               <div className="bg-surface border border-brand/40 rounded-xl p-3">
-                <div className="text-[11px] text-brand font-medium">周二 ∩ 周三重合池</div>
+                <div className="text-[11px] text-brand font-medium">最终筛选结果</div>
                 <div className="text-lg font-bold text-brand mt-0.5 tabular-nums">
                   {detail.overlap_pool.length}
                   <span className="text-xs font-normal ml-1">只</span>
                 </div>
-                <div className="text-[11px] text-ink-muted">连续两日成交额大于周一</div>
+                <div className="text-[11px] text-ink-muted">
+                  周二（{detail.tue_date}）、周三（{detail.wed_date}）成交额均大于周一
+                </div>
               </div>
             </section>
 
-            {/* Default Visible: Overlap Pool */}
+            {/* Final Result Table */}
             <section className="bg-surface border border-hairline rounded-xl p-4 space-y-2">
               {liveError && (
                 <div className="px-3 py-2 rounded-lg bg-crimson/10 border border-crimson/30 text-xs text-crimson">
@@ -772,8 +755,8 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                 </div>
               )}
               <WednesdayPoolTable
-                title={`周二池 ∩ 周三池 重合标的（${detail.overlap_pool.length} 只）`}
-                subtitle={`同时满足「周二(${detail.tue_date})成交额 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交额 > 周一(${detail.mon_date})」${
+                title={`最终筛选结果（${detail.overlap_pool.length} 只）`}
+                subtitle={`周一池中同时满足「周二(${detail.tue_date})成交额 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交额 > 周一(${detail.mon_date})」的标的${
                   liveUpdatedAt ? ` · ${liveSource || '实时'}更新于 ${liveUpdatedAt}` : ''
                 }`}
                 rows={detail.overlap_pool}
@@ -814,90 +797,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                 defaultSortKey="wed_vs_mon_ratio"
                 onOpenKline={onOpenKline}
               />
-            </section>
-
-            {/* Collapsible Pool 1: Tuesday Pool (collapsed by default) */}
-            <section className="bg-surface border border-hairline rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setTuesdayExpanded((prev) => !prev)}
-                className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-row-hover transition-colors cursor-pointer text-left"
-              >
-                <div className="flex items-center gap-2.5">
-                  {tuesdayExpanded ? (
-                    <ChevronDown className="w-4 h-4 text-ink-secondary" />
-                  ) : (
-                    <ChevronRight className="w-4 h-4 text-ink-secondary" />
-                  )}
-                  <span className="text-sm font-semibold text-ink">
-                    周二池（周二成交额 &gt; 周一）
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-canvas border border-hairline text-ink-secondary tabular-nums">
-                    {detail.tuesday_pool.length} 只
-                  </span>
-                </div>
-                <span className="text-xs text-ink-muted">
-                  {tuesdayExpanded ? '点击收起' : '默认折叠 · 点击展开查看明细'}
-                </span>
-              </button>
-              {tuesdayExpanded && (
-                <div className="p-4 pt-2 border-t border-hairline">
-                  <WednesdayPoolTable
-                    title={`周二池明细（${detail.tuesday_pool.length} 只）`}
-                    subtitle={`基准日 ${detail.mon_date} Top 1000 中，周二（${detail.tue_date}）成交额大于周一的标的`}
-                    rows={detail.tuesday_pool}
-                    poolType="tuesday"
-                    runId={detail.id}
-                    weekMonday={detail.week_monday}
-                    isStatic={isStatic}
-                    colorScheme={colorScheme}
-                    defaultSortKey="tue_vs_mon_ratio"
-                    onOpenKline={onOpenKline}
-                  />
-                </div>
-              )}
-            </section>
-
-            {/* Collapsible Pool 2: Wednesday Pool (collapsed by default) */}
-            <section className="bg-surface border border-hairline rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setWednesdayExpanded((prev) => !prev)}
-                className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-row-hover transition-colors cursor-pointer text-left"
-              >
-                <div className="flex items-center gap-2.5">
-                  {wednesdayExpanded ? (
-                    <ChevronDown className="w-4 h-4 text-ink-secondary" />
-                  ) : (
-                    <ChevronRight className="w-4 h-4 text-ink-secondary" />
-                  )}
-                  <span className="text-sm font-semibold text-ink">
-                    周三池（周三成交额 &gt; 周一）
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-canvas border border-hairline text-ink-secondary tabular-nums">
-                    {detail.wednesday_pool.length} 只
-                  </span>
-                </div>
-                <span className="text-xs text-ink-muted">
-                  {wednesdayExpanded ? '点击收起' : '默认折叠 · 点击展开查看明细'}
-                </span>
-              </button>
-              {wednesdayExpanded && (
-                <div className="p-4 pt-2 border-t border-hairline">
-                  <WednesdayPoolTable
-                    title={`周三池明细（${detail.wednesday_pool.length} 只）`}
-                    subtitle={`基准日 ${detail.mon_date} Top 1000 中，周三（${detail.wed_date}）成交额大于周一的标的`}
-                    rows={detail.wednesday_pool}
-                    poolType="wednesday"
-                    runId={detail.id}
-                    weekMonday={detail.week_monday}
-                    isStatic={isStatic}
-                    colorScheme={colorScheme}
-                    defaultSortKey="wed_vs_mon_ratio"
-                    onOpenKline={onOpenKline}
-                  />
-                </div>
-              )}
             </section>
           </>
         )}

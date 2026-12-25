@@ -77,6 +77,7 @@ interface WednesdayManifestItem {
   tuesday_count: number;
   wednesday_count: number;
   monday_top_count: number;
+  monday_pool_count?: number;
   created_at: string;
 }
 
@@ -481,9 +482,9 @@ export const PagesApp: React.FC = () => {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-ink-secondary">
-                        <span>周二 {item.tuesday_count} / 周三 {item.wednesday_count}</span>
+                        <span>周一池 {item.monday_pool_count ?? item.monday_top_count}</span>
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-brand/10 text-brand">
-                          重合 {item.overlap_count}
+                          入选 {item.overlap_count}
                         </span>
                       </div>
                     </button>

@@ -2,10 +2,11 @@
 
 Rules:
 - Universe: All A-shares (Main Board, ChiNext, STAR Market), excluding ST/*ST/delisted/suspended and BSE (北交所).
-- Weekly reset: For the target week, rank all valid stocks by Monday's trading turnover amount (成交金额) descending and take the Top 1000 as the weekly baseline pool.
-- Tuesday pool: Stocks in the Monday Top 1000 whose Tuesday turnover amount > Monday turnover amount.
-- Wednesday pool: Stocks in the Monday Top 1000 whose Wednesday turnover amount > Monday turnover amount.
-- Final overlap: Intersection of Tuesday pool and Wednesday pool.
+- Weekly reset: For the target week, rank all valid stocks by Monday's trading turnover amount (成交金额) descending and take the Top 1000.
+- Monday pool: Stocks in the Monday Top 1000 whose Monday high > previous trading day high (typically Friday).
+- Tuesday pool: Stocks in the Monday pool whose Tuesday turnover amount > Monday turnover amount.
+- Wednesday pool: Stocks in the Monday pool whose Wednesday turnover amount > Monday turnover amount.
+- Final result: Intersection of Tuesday pool and Wednesday pool (stocks in Monday pool with both Tuesday and Wednesday turnover > Monday).
 """
 
 from __future__ import annotations
@@ -253,8 +254,8 @@ def _resolve_week_trading_days(
     return target["mon_date"], target["tue_date"], target["wed_date"], available_weeks
 
 
-def _extract_day_metrics(kdf: pd.DataFrame, target_date: str) -> dict[str, float] | None:
-    """Extract OHLCV + daily change% for `target_date` from a daily K-line DataFrame."""
+def _extract_day_metrics(kdf: pd.DataFrame, target_date: str) -> dict[str, Any] | None:
+    """Extract OHLCV + high/prev_high + daily change% for `target_date` from a daily K-line DataFrame."""
     if kdf is None or kdf.empty:
         return None
     matches = kdf.index[kdf["date"].astype(str).str[:10] == target_date].tolist()
@@ -264,12 +265,21 @@ def _extract_day_metrics(kdf: pd.DataFrame, target_date: str) -> dict[str, float
     row = kdf.iloc[idx]
     vol = float(row["volume"])
     close = float(row["close"])
+    high = float(row["high"]) if "high" in kdf.columns and pd.notna(row["high"]) else None
     amount = float(row["amount"]) if "amount" in kdf.columns and pd.notna(row["amount"]) else close * vol * 100.0
-    prev_close = float(kdf.iloc[idx - 1]["close"]) if idx > 0 else None
+    prev_row = kdf.iloc[idx - 1] if idx > 0 else None
+    prev_close = float(prev_row["close"]) if prev_row is not None else None
+    prev_high = (
+        float(prev_row["high"])
+        if prev_row is not None and "high" in kdf.columns and pd.notna(prev_row["high"])
+        else None
+    )
     change_pct = ((close / prev_close - 1.0) * 100.0) if prev_close and prev_close > 0 else None
     return {
         "volume": vol,
         "close": close,
+        "high": high,
+        "prev_high": prev_high,
         "amount": amount,
         "change_pct": round(change_pct, 2) if change_pct is not None else None,
     }
@@ -278,9 +288,9 @@ def _extract_day_metrics(kdf: pd.DataFrame, target_date: str) -> dict[str, float
 def _build_pool_record(
     item: dict[str, Any],
     rank: int,
-    mon: dict[str, float],
-    tue: dict[str, float] | None,
-    wed: dict[str, float] | None,
+    mon: dict[str, Any],
+    tue: dict[str, Any] | None,
+    wed: dict[str, Any] | None,
     mon_date: str,
     tue_date: str,
     wed_date: str,
@@ -310,6 +320,8 @@ def _build_pool_record(
         "tue_date": tue_date,
         "wed_date": wed_date,
         "mon_amount_rank": rank,
+        "prev_high": round(mon["prev_high"], 2) if mon.get("prev_high") is not None else None,
+        "mon_high": round(mon["high"], 2) if mon.get("high") is not None else None,
         "mon_amount": round(mon_amt, 0),
         "tue_amount": round(tue_amt, 0) if tue_amt is not None else None,
         "wed_amount": round(wed_amt, 0) if wed_amt is not None else None,
@@ -424,16 +436,30 @@ def execute_wednesday_screening(
                     else None,
                 )
 
-    _emit("筛选 Top1000 与交集", 95.0, total_universe, total_universe, 0, "正在按周一成交金额排序取 Top 1000 并计算周二/周三放量池交集...")
+    _emit(
+        "筛选周一池与最终结果",
+        95.0,
+        total_universe,
+        total_universe,
+        0,
+        "正在按周一成交金额排序取 Top 1000，筛选周一最高价 > 上一交易日最高价，并匹配周二/周三放量结果...",
+    )
 
     extracted.sort(key=lambda entry: entry[1]["amount"], reverse=True)
     top1000 = extracted[:1000]
 
+    monday_pool_count = 0
     tuesday_pool: list[dict[str, Any]] = []
     wednesday_pool: list[dict[str, Any]] = []
     overlap_pool: list[dict[str, Any]] = []
 
     for rank, (item, mon_m, tue_m, wed_m) in enumerate(top1000, start=1):
+        mon_high = mon_m.get("high")
+        prev_high = mon_m.get("prev_high")
+        if mon_high is None or prev_high is None or mon_high <= prev_high:
+            continue
+        monday_pool_count += 1
+
         in_tue = tue_m is not None and tue_m["amount"] > mon_m["amount"]
         in_wed = wed_m is not None and wed_m["amount"] > mon_m["amount"]
         if not in_tue and not in_wed:
@@ -472,7 +498,7 @@ def execute_wednesday_screening(
             total_universe,
             total_universe,
             len(overlap_pool),
-            f"正在为 {len(overlap_pool)} 只重合标的提取最硬核心主题/概念（每只最多 2 个）...",
+            f"正在为 {len(overlap_pool)} 只最终入选标的提取最硬核心主题/概念（每只最多 2 个）...",
         )
         theme_map = _attach_core_themes(
             overlap_pool,
@@ -491,7 +517,7 @@ def execute_wednesday_screening(
         total_universe,
         total_universe,
         len(overlap_pool),
-        f"周三见筛选完成：周一 Top {len(top1000)} → 周二池 {len(tuesday_pool)} 只，周三池 {len(wednesday_pool)} 只，重合 {len(overlap_pool)} 只（耗时 {duration}s）。",
+        f"周三见筛选完成：周一 Top {len(top1000)} → 周一池 {monday_pool_count} 只 → 最终入选 {len(overlap_pool)} 只（耗时 {duration}s）。",
     )
 
     return {
@@ -507,6 +533,7 @@ def execute_wednesday_screening(
             "kline_ok": kline_ok,
             "kline_fail": kline_fail,
             "monday_top_count": len(top1000),
+            "monday_pool_count": monday_pool_count,
             "tuesday_pool_count": len(tuesday_pool),
             "wednesday_pool_count": len(wednesday_pool),
             "overlap_count": len(overlap_pool),
