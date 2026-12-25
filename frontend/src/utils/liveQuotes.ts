@@ -60,7 +60,14 @@ function fetchTencentBatch(txSymbols: string[], timeoutMs = 8000): Promise<Recor
         const code = (parts[2] || sym.slice(2)).trim();
         const price = Number.parseFloat(parts[3]);
         const changePct = Number.parseFloat(parts[32]);
-        const volumeHand = Number.parseFloat(parts[36]);
+        let volumeHand = Number.parseFloat(parts[36]);
+        // Tencent qt returns shares (股) for STAR Market (688/689) instead of hands (手)
+        if (
+          Number.isFinite(volumeHand) &&
+          (code.startsWith('688') || code.startsWith('689'))
+        ) {
+          volumeHand = volumeHand / 100;
+        }
         if (Number.isFinite(price) && price > 0) {
           out[code] = {
             code,

@@ -403,6 +403,10 @@ def execute_wednesday_screening(
 
             if source in ("tx", "em", "cache") and kdf is not None and not kdf.empty:
                 kline_ok += 1
+                code_str = str(item.get("code") or "")
+                if source != "em" and code_str.startswith(("688", "689")):
+                    kdf = kdf.copy()
+                    kdf["volume"] = kdf["volume"] / 100.0
                 mon_m = _extract_day_metrics(kdf, mon_date)
                 if mon_m is not None and mon_m["volume"] > 0:
                     tue_m = _extract_day_metrics(kdf, tue_date)
