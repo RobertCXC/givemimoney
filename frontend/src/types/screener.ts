@@ -594,6 +594,7 @@ export interface WednesdayStockRow {
   in_tuesday_pool: boolean;
   in_wednesday_pool: boolean;
   mcap_yi: number | null;
+  core_themes?: string[];
 }
 
 export interface WednesdayRunDetail {

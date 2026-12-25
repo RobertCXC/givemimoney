@@ -25,6 +25,127 @@ EmitFn = Callable[[str, float, int, int, int, str | None], None]
 
 ALLOWED_BOARDS = ("沪主板", "深主板", "创业板", "科创板")
 
+_THEME_NOISE_SUBSTRINGS = (
+    "融资融券",
+    "转融券",
+    "深股通",
+    "沪股通",
+    "陆股通",
+    "MSCI",
+    "富时罗素",
+    "标普",
+    "标准普尔",
+    "HS300",
+    "沪深300",
+    "上证",
+    "深证",
+    "中证",
+    "创业板综",
+    "创业蓝筹",
+    "科创板",
+    "科创50",
+    "基金",
+    "社保",
+    "机构",
+    "QFII",
+    "证金",
+    "汇金",
+    "增持",
+    "减持",
+    "回购",
+    "分红",
+    "高股息",
+    "破净",
+    "百元股",
+    "昨日",
+    "连板",
+    "涨停",
+    "次新",
+    "ST股",
+    "可转债",
+    "AB股",
+    "AH股",
+    "专精特新",
+    "预盈",
+    "预亏",
+    "股权激励",
+    "举牌",
+    "送转",
+    "高送转",
+    "新股",
+)
+
+
+def _is_noise_theme(name: str) -> bool:
+    s = name.strip()
+    if not s:
+        return True
+    if s.endswith("板块"):
+        return True
+    if s.endswith("_"):
+        return True
+    return any(tok in s for tok in _THEME_NOISE_SUBSTRINGS)
+
+
+def _fetch_stock_core_themes(tx_symbol: str, max_themes: int = 2) -> list[str]:
+    """Fetch top 1-2 core industry/concept tags from Eastmoney F10 CoreConception."""
+    code_upper = tx_symbol.strip().upper()
+    if len(code_upper) != 8 or not code_upper.startswith(("SH", "SZ")):
+        return []
+    url = "https://emweb.securities.eastmoney.com/PC_HSF10/CoreConception/PageAjax"
+    sess = ashare_screener._get_thread_session()
+    try:
+        resp = sess.get(
+            url,
+            params={"code": code_upper},
+            headers={"Referer": "https://emweb.securities.eastmoney.com/"},
+            timeout=6,
+        )
+        if resp.status_code != 200:
+            return []
+        payload = resp.json()
+        boards = payload.get("ssbk") or []
+        picked: list[str] = []
+        for entry in boards:
+            bname = str(entry.get("BOARD_NAME") or "").strip()
+            if not bname or _is_noise_theme(bname) or bname in picked:
+                continue
+            picked.append(bname)
+            if len(picked) >= max_themes:
+                break
+        return picked
+    except Exception:
+        return []
+
+
+def _attach_core_themes(
+    rows: list[dict[str, Any]],
+    workers: int = 12,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, list[str]]:
+    """Concurrently fetch top 1-2 core themes for a list of stock records."""
+    unique_syms = list({str(r["tx_symbol"]): r for r in rows if r.get("tx_symbol")}.keys())
+    if not unique_syms:
+        return {}
+    theme_map: dict[str, list[str]] = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(16, workers))) as executor:
+        futures = {
+            executor.submit(_fetch_stock_core_themes, sym): sym
+            for sym in unique_syms
+        }
+        for fut in as_completed(futures):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            sym = futures[fut]
+            try:
+                theme_map[sym] = fut.result()
+            except Exception:
+                theme_map[sym] = []
+    for row in rows:
+        sym = str(row.get("tx_symbol") or "")
+        row["core_themes"] = theme_map.get(sym, [])
+    return theme_map
+
 
 def _fetch_full_ashare_universe(
     log_callback: Callable[[str], None] | None = None,
@@ -343,6 +464,25 @@ def execute_wednesday_screening(
         key=lambda r: ((r.get("wed_vs_mon_ratio") or 0.0), (r.get("tue_vs_mon_ratio") or 0.0)),
         reverse=True,
     )
+
+    if overlap_pool:
+        _emit(
+            "提取核心主题",
+            97.0,
+            total_universe,
+            total_universe,
+            len(overlap_pool),
+            f"正在为 {len(overlap_pool)} 只重合标的提取最硬核心主题/概念（每只最多 2 个）...",
+        )
+        theme_map = _attach_core_themes(
+            overlap_pool,
+            workers=min(16, workers),
+            cancel_event=cancel_event,
+        )
+        for row in tuesday_pool:
+            row["core_themes"] = theme_map.get(str(row.get("tx_symbol") or ""), [])
+        for row in wednesday_pool:
+            row["core_themes"] = theme_map.get(str(row.get("tx_symbol") or ""), [])
 
     duration = round(time.time() - t0, 2)
     _emit(

@@ -195,7 +195,8 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
           (r) =>
             r.code.toLowerCase().includes(q) ||
             r.name.toLowerCase().includes(q) ||
-            r.board.toLowerCase().includes(q),
+            r.board.toLowerCase().includes(q) ||
+            (r.core_themes || []).some((t) => t.toLowerCase().includes(q)),
         )
       : rows;
 
@@ -248,8 +249,8 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索代码 / 名称 / 板块"
-              className="h-8 pl-8 pr-3 rounded-lg border border-control bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-brand w-48"
+              placeholder="搜索代码 / 名称 / 板块 / 主题"
+              className="h-8 pl-8 pr-3 rounded-lg border border-control bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-brand w-52"
             />
           </div>
           {isStatic ? (
@@ -307,6 +308,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
               <tr className="bg-canvas/70 border-b border-hairline text-ink-secondary">
                 <th className="py-2 px-3 font-medium">代码 / 名称</th>
                 <th className="py-2 px-2.5 font-medium">板块</th>
+                <th className="py-2 px-2.5 font-medium">核心主题</th>
                 {showLiveCols && (
                   <>
                     <th
@@ -401,6 +403,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                 const lq = liveQuotes?.[row.code];
                 const liveRatio =
                   lq && row.mon_vol > 0 ? lq.volumeHand / row.mon_vol : null;
+                const themes = (row.core_themes || []).slice(0, 2);
                 return (
                 <tr
                   key={row.code}
@@ -411,10 +414,30 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                     <div className="font-semibold text-ink">{row.name}</div>
                     <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
                   </td>
-                  <td className="py-2 px-2.5">
+                  <td className="py-2 px-2.5 whitespace-nowrap">
                     <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
                       {row.board}
                     </span>
+                  </td>
+                  <td className="py-2 px-2.5 whitespace-nowrap">
+                    {themes.length > 0 ? (
+                      <div className="inline-flex items-center gap-1">
+                        {themes.map((t, idx) => (
+                          <span
+                            key={t}
+                            className={`inline-flex px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                              idx === 0
+                                ? 'bg-brand/10 text-brand border border-brand/20'
+                                : 'bg-canvas text-ink-secondary border border-hairline'
+                            }`}
+                          >
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-ink-muted">-</span>
+                    )}
                   </td>
                   {showLiveCols && (
                     <>

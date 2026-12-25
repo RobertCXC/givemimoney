@@ -158,3 +158,12 @@ def test_daily_wednesday_script(monkeypatch, tmp_path: Path):
     assert (data_dir / "wednesday_manifest.json").is_file()
     assert (data_dir / "ashare" / "kline" / "600001.json").is_file()
 
+
+def test_core_theme_noise_filtering():
+    assert wednesday_service._is_noise_theme("安徽板块") is True
+    assert wednesday_service._is_noise_theme("融资融券") is True
+    assert wednesday_service._is_noise_theme("专精特新") is True
+    assert wednesday_service._is_noise_theme("有色金属") is False
+    assert wednesday_service._is_noise_theme("磁性材料") is False
+
+
