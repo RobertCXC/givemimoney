@@ -19,6 +19,7 @@ from backend.services.screener_service import (
     execute_us_batch_screening,
     execute_us_screening,
 )
+from backend.services.wednesday_service import execute_wednesday_screening
 from backend.strategies.registry import resolve_strategies
 
 
@@ -430,3 +431,115 @@ class TaskManager:
                     self._active_task_id = None
         finally:
             self._broadcast(state.task_id)
+
+    def start_wednesday_task(
+        self,
+        use_proxy: bool = False,
+        workers: int = 24,
+        week_monday: str | None = None,
+    ) -> dict[str, Any]:
+        params_dict = {
+            "use_proxy": use_proxy,
+            "workers": workers,
+            "week_monday": week_monday,
+        }
+        with self._lock:
+            if self._active_task_id is not None:
+                active = self._tasks.get(self._active_task_id)
+                if active is not None and active.status == "running":
+                    raise RuntimeError("已有选股任务正在运行，请等待完成或先点击「取消任务」。")
+
+            task_id = uuid.uuid4().hex[:12]
+            state = TaskState(
+                task_id=task_id,
+                market="ashare",
+                strategy="wednesday_see",
+                params=params_dict,
+                is_batch=False,
+                strategies=["wednesday_see"],
+                strategy_counts={"wednesday_see": 0},
+            )
+            self._tasks[task_id] = state
+            self._active_task_id = task_id
+            self._subscribers[task_id] = []
+
+        worker = threading.Thread(
+            target=self._run_wednesday_worker,
+            args=(state, use_proxy, workers, week_monday),
+            daemon=True,
+            name=f"wednesday-{task_id}",
+        )
+        worker.start()
+        return state.to_payload()
+
+    def _run_wednesday_worker(
+        self,
+        state: TaskState,
+        use_proxy: bool,
+        workers: int,
+        week_monday: str | None,
+    ) -> None:
+        def _emit(
+            stage: str,
+            progress: float,
+            done: int,
+            total: int,
+            kept: int,
+            log_line: str | None,
+        ) -> None:
+            with self._lock:
+                state.stage = stage
+                state.progress = max(state.progress, min(100.0, progress))
+                if total > 0:
+                    state.total = total
+                if done > 0 or total > 0:
+                    state.done = done
+                state.kept = kept
+                if log_line:
+                    ts = time.strftime("%H:%M:%S")
+                    state.logs.append(f"[{ts}] {log_line}")
+            self._broadcast(state.task_id)
+
+        try:
+            output = execute_wednesday_screening(
+                use_proxy=use_proxy,
+                workers=workers,
+                week_monday=week_monday,
+                emit=_emit,
+                cancel_event=state.cancel_event,
+            )
+            wed_run_id = self.db.save_wednesday_run(output)
+            overlap_cnt = len(output.get("overlap_pool") or [])
+            with self._lock:
+                state.status = "completed"
+                state.stage = "已完成"
+                state.progress = 100.0
+                state.kept = overlap_cnt
+                state.strategy_counts["wednesday_see"] = overlap_cnt
+                state.run_id = wed_run_id
+                state.run_ids = [wed_run_id]
+                state.finished_at = time.time()
+                if self._active_task_id == state.task_id:
+                    self._active_task_id = None
+        except ashare_screener.ScreeningCancelled:
+            with self._lock:
+                state.status = "cancelled"
+                state.stage = "已取消"
+                state.error = "任务已被用户取消"
+                state.finished_at = time.time()
+                state.logs.append(f"[{time.strftime('%H:%M:%S')}] 任务已取消。")
+                if self._active_task_id == state.task_id:
+                    self._active_task_id = None
+        except Exception as exc:
+            err_msg = str(exc) or exc.__class__.__name__
+            with self._lock:
+                state.status = "failed"
+                state.stage = "运行失败"
+                state.error = err_msg
+                state.finished_at = time.time()
+                state.logs.append(f"[{time.strftime('%H:%M:%S')}] [错误] {err_msg}")
+                if self._active_task_id == state.task_id:
+                    self._active_task_id = None
+        finally:
+            self._broadcast(state.task_id)
+

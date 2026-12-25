@@ -48,6 +48,8 @@ from backend.schemas import (
     ThemeStockItem,
     ThemeStockUpdateRequest,
     ThemeUpdateRequest,
+    WednesdayRunDetail,
+    WednesdayRunRequest,
 )
 from backend.services.kline_service import get_kline_data
 from backend.services.longbridge_service import (
@@ -630,6 +632,90 @@ def create_app(db_path: Path | str = DEFAULT_DB_PATH, seed_csv: bool = True) -> 
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------
+    # Wednesday ("周三见") volume breakout endpoints
+    # ------------------------------------------------------------------
+
+    @app.post("/api/wednesday/run", response_model=TaskStatusResponse, status_code=202)
+    def create_wednesday_task(req: WednesdayRunRequest | None = None) -> dict[str, object]:
+        payload = req or WednesdayRunRequest()
+        try:
+            return task_manager.start_wednesday_task(
+                use_proxy=payload.use_proxy,
+                workers=payload.workers,
+                week_monday=payload.week_monday,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/wednesday/latest", response_model=WednesdayRunDetail | None)
+    def get_latest_wednesday_run() -> dict[str, object] | None:
+        return db.get_latest_wednesday_run()
+
+    @app.get("/api/wednesday/{run_id}", response_model=WednesdayRunDetail)
+    def get_wednesday_run_detail(run_id: int) -> dict[str, object]:
+        detail = db.get_wednesday_run(run_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="周三见记录不存在")
+        return detail
+
+    @app.get("/api/wednesday/{run_id}/export")
+    def export_wednesday_run(
+        run_id: int,
+        pool: str = Query(default="overlap", pattern="^(overlap|tuesday|wednesday)$"),
+        format: str = Query(default="csv", pattern="^(csv|codes)$"),
+    ) -> StreamingResponse:
+        detail = db.get_wednesday_run(run_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="周三见记录不存在")
+        pool_key = {
+            "overlap": "overlap_pool",
+            "tuesday": "tuesday_pool",
+            "wednesday": "wednesday_pool",
+        }[pool]
+        rows = detail.get(pool_key) or []
+        if format == "codes":
+            content = "\n".join(str(r.get("code") or r.get("symbol") or "") for r in rows)
+            return StreamingResponse(
+                io.BytesIO(content.encode("utf-8")),
+                media_type="text/plain; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="wednesday_{pool}_{detail["week_monday"]}.txt"'
+                },
+            )
+
+        buf = io.StringIO()
+        fieldnames = [
+            "code",
+            "name",
+            "board",
+            "close",
+            "change_pct",
+            "mon_vol_rank",
+            "mon_vol",
+            "tue_vol",
+            "wed_vol",
+            "tue_vs_mon_ratio",
+            "wed_vs_mon_ratio",
+            "mon_change_pct",
+            "tue_change_pct",
+            "wed_change_pct",
+            "mcap_yi",
+        ]
+        writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        for r in rows:
+            writer.writerow(r)
+        return StreamingResponse(
+            io.BytesIO(buf.getvalue().encode("utf-8-sig")),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="wednesday_{pool}_{detail["week_monday"]}.csv"'
+            },
+        )
 
     # Mount built React SPA if frontend/dist exists
     dist_dir = PROJECT_ROOT / "frontend" / "dist"

@@ -25,6 +25,7 @@ import type {
   ThemeStockBatchItem,
   ThemeStockItem,
   USRunParams,
+  WednesdayRunDetail,
 } from '../types/screener';
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -289,4 +290,26 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  startWednesdayRun: (payload?: {
+    use_proxy?: boolean;
+    workers?: number;
+    week_monday?: string;
+  }) =>
+    apiFetch<TaskStatus>('/api/wednesday/run', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  getLatestWednesdayRun: () => apiFetch<WednesdayRunDetail | null>('/api/wednesday/latest'),
+
+  getWednesdayRunDetail: (runId: number) =>
+    apiFetch<WednesdayRunDetail>(`/api/wednesday/${runId}`),
+
+  getWednesdayExportUrl: (
+    runId: number,
+    pool: 'overlap' | 'tuesday' | 'wednesday',
+    format: 'csv' | 'codes',
+  ) => `/api/wednesday/${runId}/export?pool=${pool}&format=${format}`,
 };
+

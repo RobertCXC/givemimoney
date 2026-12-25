@@ -418,3 +418,26 @@ class ThemeImportResponse(BaseModel):
     last_theme_id: int | None = None
     warnings: list[str] = Field(default_factory=list)
     themes: list[ThemeImportThemeReport] = Field(default_factory=list)
+
+
+class WednesdayRunRequest(BaseModel):
+    use_proxy: bool = False
+    workers: int = Field(default=24, ge=1, le=32)
+    week_monday: str | None = None
+
+
+class WednesdayRunDetail(BaseModel):
+    id: int
+    week_monday: str
+    mon_date: str
+    tue_date: str
+    wed_date: str
+    data_source: str | None = None
+    duration_sec: float = 0.0
+    stats: dict[str, Any] = Field(default_factory=dict)
+    available_weeks: list[dict[str, Any]] = Field(default_factory=list)
+    overlap_pool: list[dict[str, Any]] = Field(default_factory=list)
+    tuesday_pool: list[dict[str, Any]] = Field(default_factory=list)
+    wednesday_pool: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: str
+

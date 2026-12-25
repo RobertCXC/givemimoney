@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart3, Layers, Radar, TrendingUp } from 'lucide-react';
+import { BarChart3, Layers, Radar, Sparkles, TrendingUp } from 'lucide-react';
 import { api } from './api/client';
 import { AddToThemeModal, type PendingThemeStock } from './components/AddToThemeModal';
 import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
@@ -12,6 +12,7 @@ import { ParameterPanel } from './components/ParameterPanel';
 import { ResultsTable } from './components/ResultsTable';
 import { TaskProgressBar } from './components/TaskProgressBar';
 import { ThemeReviewWorkspace } from './components/ThemeReviewWorkspace';
+import { WednesdayWorkspace } from './components/WednesdayWorkspace';
 import {
   DEFAULT_ASHARE_PARAMS,
   DEFAULT_US_PARAMS,
@@ -29,9 +30,10 @@ import {
   type TaskStatus,
   type ThemeMarketType,
   type USRunParams,
+  type WednesdayRunDetail,
 } from './types/screener';
 
-type WorkspaceTab = 'screener' | 'themes';
+type WorkspaceTab = 'screener' | 'wednesday' | 'themes';
 
 const STRATEGY_SELECTION_STORAGE_KEY = 'givemimoney.selectedStrategies.v1';
 
@@ -104,6 +106,7 @@ export const App: React.FC = () => {
   >(null);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('screener');
+  const [wednesdayDetail, setWednesdayDetail] = useState<WednesdayRunDetail | null>(null);
   const [pendingThemeStocks, setPendingThemeStocks] = useState<{
     market: ThemeMarketType;
     stocks: PendingThemeStock[];
@@ -296,6 +299,23 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleStartWednesdayRun = async (opts: {
+    use_proxy: boolean;
+    week_monday?: string;
+  }) => {
+    setErrorBanner(null);
+    try {
+      const task = await api.startWednesdayRun({
+        use_proxy: opts.use_proxy,
+        week_monday: opts.week_monday,
+      });
+      setActiveTask(task);
+      attachTaskStream(task.task_id);
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : '启动「周三见」任务失败');
+    }
+  };
+
   const selectFallbackAfterDelete = useCallback(
     async (nextBatches: BatchSummary[], nextStandaloneRuns: RunSummary[]) => {
       const topBatch = nextBatches[0];
@@ -381,6 +401,18 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('wednesday')}
+              className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
+                activeTab === 'wednesday'
+                  ? 'border-brand text-brand font-semibold'
+                  : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              周三见
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('themes')}
               className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
                 activeTab === 'themes'
@@ -430,6 +462,15 @@ export const App: React.FC = () => {
               name: target.name,
             })
           }
+        />
+      ) : activeTab === 'wednesday' ? (
+        <WednesdayWorkspace
+          detail={wednesdayDetail}
+          activeTask={activeTask}
+          colorScheme={colorScheme}
+          onStartRun={handleStartWednesdayRun}
+          onCancelTask={handleCancelRun}
+          onOpenKline={(stock) => setKlineTarget({ market: 'ashare', stock })}
         />
       ) : (
         <div className="flex-1 flex overflow-hidden">

@@ -1,0 +1,377 @@
+"""Wednesday ("周三见") A-share volume breakout screening service.
+
+Rules:
+- Universe: All A-shares (Main Board, ChiNext, STAR Market), excluding ST/*ST/delisted/suspended and BSE (北交所).
+- Weekly reset: For the target week, rank all valid stocks by Monday's trading volume descending and take the Top 1000 as the weekly baseline pool.
+- Tuesday pool: Stocks in the Monday Top 1000 whose Tuesday volume > Monday volume.
+- Wednesday pool: Stocks in the Monday Top 1000 whose Wednesday volume > Monday volume.
+- Final overlap: Intersection of Tuesday pool and Wednesday pool.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date
+import threading
+import time
+from typing import Any, Callable
+
+import pandas as pd
+
+import ashare_screener
+
+
+EmitFn = Callable[[str, float, int, int, int, str | None], None]
+
+ALLOWED_BOARDS = ("沪主板", "深主板", "创业板", "科创板")
+
+
+def _fetch_full_ashare_universe(
+    log_callback: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Fetch full A-share snapshot without turnover early-stop, keeping Main/ChiNext/STAR & non-ST."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise ashare_screener.ScreeningCancelled("任务已取消")
+
+    raw_rows: list[dict[str, Any]] = []
+    source = ""
+
+    try:
+        raw_rows = ashare_screener.fetch_tencent_snapshot(min_day_amount_yuan=0.0)
+        if raw_rows:
+            source = "腾讯财经"
+    except Exception as exc:
+        if log_callback:
+            log_callback(f"[提示] 腾讯全市场快照异常（{exc}），尝试东方财富备用接口...")
+
+    if not raw_rows:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ashare_screener.ScreeningCancelled("任务已取消")
+        try:
+            raw_rows = ashare_screener.fetch_eastmoney_snapshot(strategy="stage2")
+            if raw_rows:
+                source = "东方财富(备用)"
+        except Exception as exc:
+            if log_callback:
+                log_callback(f"[提示] 东方财富全市场快照异常（{exc}），尝试新浪财经备用接口...")
+
+    if not raw_rows:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ashare_screener.ScreeningCancelled("任务已取消")
+        try:
+            raw_rows = ashare_screener.fetch_sina_snapshot(min_day_amount_yuan=0.0)
+            if raw_rows:
+                source = "新浪财经(备用)"
+        except Exception as exc:
+            raise RuntimeError(f"腾讯、东方财富与新浪财经快照接口均不可用：{exc}") from exc
+
+    if not raw_rows:
+        raise RuntimeError("未能获取到任何 A 股市场快照数据，请检查网络连接。")
+
+    universe: list[dict[str, Any]] = []
+    for row in raw_rows:
+        board = row.get("board")
+        if board not in ALLOWED_BOARDS:
+            continue
+        name = str(row.get("name") or "")
+        if ashare_screener.is_excluded_name(name):
+            continue
+        if row.get("state") in ("S", "D"):
+            continue
+        universe.append(row)
+
+    return universe, source
+
+
+def _resolve_week_trading_days(
+    week_monday: str | None = None,
+) -> tuple[str, str, str, list[dict[str, Any]]]:
+    """Resolve (mon_date, tue_date, wed_date, available_weeks) from SSE Composite Index trading calendar."""
+    idx_df = ashare_screener.fetch_kline_tencent("sh000001", days=40)
+    if idx_df is None or idx_df.empty:
+        idx_df = ashare_screener.fetch_kline_eastmoney("1.000001", days=40)
+    if idx_df is None or idx_df.empty:
+        raise RuntimeError("无法获取上证指数交易日历，请检查网络连接。")
+
+    dates = sorted({str(d)[:10] for d in idx_df["date"].tolist() if d})
+    weeks_map: dict[tuple[int, int], list[str]] = {}
+    for d_str in dates:
+        try:
+            d_obj = date.fromisoformat(d_str)
+        except ValueError:
+            continue
+        iso = d_obj.isocalendar()
+        key = (iso[0], iso[1])
+        weeks_map.setdefault(key, []).append(d_str)
+
+    available_weeks: list[dict[str, Any]] = []
+    for key in sorted(weeks_map.keys(), reverse=True):
+        w_dates = sorted(weeks_map[key])
+        if len(w_dates) >= 3:
+            available_weeks.append(
+                {
+                    "week_monday": w_dates[0],
+                    "mon_date": w_dates[0],
+                    "tue_date": w_dates[1],
+                    "wed_date": w_dates[2],
+                    "label": f"{w_dates[0]} ~ {w_dates[2]}",
+                }
+            )
+
+    if not available_weeks:
+        raise RuntimeError("近期交易日历中暂无包含完整周一至周三的交易周。")
+
+    target = available_weeks[0]
+    if week_monday:
+        matched = next((w for w in available_weeks if w["week_monday"] == week_monday), None)
+        if matched is None:
+            raise ValueError(f"未找到基准日为 {week_monday} 的完整周（需包含周三数据）。")
+        target = matched
+
+    return target["mon_date"], target["tue_date"], target["wed_date"], available_weeks
+
+
+def _extract_day_metrics(kdf: pd.DataFrame, target_date: str) -> dict[str, float] | None:
+    """Extract OHLCV + daily change% for `target_date` from a daily K-line DataFrame."""
+    if kdf is None or kdf.empty:
+        return None
+    matches = kdf.index[kdf["date"].astype(str).str[:10] == target_date].tolist()
+    if not matches:
+        return None
+    idx = matches[-1]
+    row = kdf.iloc[idx]
+    vol = float(row["volume"])
+    close = float(row["close"])
+    amount = float(row["amount"]) if "amount" in kdf.columns and pd.notna(row["amount"]) else close * vol * 100.0
+    prev_close = float(kdf.iloc[idx - 1]["close"]) if idx > 0 else None
+    change_pct = ((close / prev_close - 1.0) * 100.0) if prev_close and prev_close > 0 else None
+    return {
+        "volume": vol,
+        "close": close,
+        "amount": amount,
+        "change_pct": round(change_pct, 2) if change_pct is not None else None,
+    }
+
+
+def _build_pool_record(
+    item: dict[str, Any],
+    rank: int,
+    mon: dict[str, float],
+    tue: dict[str, float] | None,
+    wed: dict[str, float] | None,
+    mon_date: str,
+    tue_date: str,
+    wed_date: str,
+    in_tuesday_pool: bool,
+    in_wednesday_pool: bool,
+) -> dict[str, Any]:
+    code = str(item["code"])
+    suffix = "SH" if str(item.get("tx_symbol", "")).startswith("sh") else "SZ"
+    mon_vol = mon["volume"]
+    tue_vol = tue["volume"] if tue else None
+    wed_vol = wed["volume"] if wed else None
+    tue_ratio = round(tue_vol / mon_vol, 2) if (tue_vol is not None and mon_vol > 0) else None
+    wed_ratio = round(wed_vol / mon_vol, 2) if (wed_vol is not None and mon_vol > 0) else None
+
+    latest_close = (wed or tue or mon)["close"]
+    latest_chg = (wed or tue or mon).get("change_pct")
+
+    return {
+        "code": code,
+        "symbol": f"{code}.{suffix}",
+        "tx_symbol": item["tx_symbol"],
+        "name": item["name"],
+        "board": item["board"],
+        "close": round(latest_close, 2),
+        "change_pct": latest_chg,
+        "mon_date": mon_date,
+        "tue_date": tue_date,
+        "wed_date": wed_date,
+        "mon_vol_rank": rank,
+        "mon_vol": round(mon_vol, 0),
+        "tue_vol": round(tue_vol, 0) if tue_vol is not None else None,
+        "wed_vol": round(wed_vol, 0) if wed_vol is not None else None,
+        "tue_vs_mon_ratio": tue_ratio,
+        "wed_vs_mon_ratio": wed_ratio,
+        "mon_change_pct": mon.get("change_pct"),
+        "tue_change_pct": tue.get("change_pct") if tue else None,
+        "wed_change_pct": wed.get("change_pct") if wed else None,
+        "in_tuesday_pool": in_tuesday_pool,
+        "in_wednesday_pool": in_wednesday_pool,
+        "mcap_yi": round(item["mcap_yuan"] / 1e8, 2) if item.get("mcap_yuan") else None,
+    }
+
+
+def execute_wednesday_screening(
+    use_proxy: bool = False,
+    workers: int = 24,
+    week_monday: str | None = None,
+    emit: EmitFn | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Run the full '周三见' pipeline and return structured pools + stats."""
+    t0 = time.time()
+    ashare_screener.configure_network(use_proxy=use_proxy)
+
+    def _emit(
+        stage: str,
+        progress: float,
+        done: int,
+        total: int,
+        kept: int,
+        log: str | None = None,
+    ) -> None:
+        if emit is not None:
+            emit(stage, progress, done, total, kept, log)
+
+    _emit("解析交易周日历", 3.0, 0, 0, 0, "正在获取上证指数交易日历，定位周一/周二/周三基准日...")
+    mon_date, tue_date, wed_date, available_weeks = _resolve_week_trading_days(week_monday=week_monday)
+
+    _emit(
+        "拉取全 A 股快照",
+        8.0,
+        0,
+        0,
+        0,
+        f"锁定基准周：{mon_date}（周一）~ {wed_date}（周三）。正在拉取全 A 股快照（剔除 ST 与北交所）...",
+    )
+    universe, snapshot_source = _fetch_full_ashare_universe(
+        log_callback=lambda msg: _emit("拉取全 A 股快照", 10.0, 0, 0, 0, msg),
+        cancel_event=cancel_event,
+    )
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise ashare_screener.ScreeningCancelled("任务已取消")
+
+    total_universe = len(universe)
+    _emit(
+        "并发拉取周内日线",
+        15.0,
+        0,
+        total_universe,
+        0,
+        f"全 A 股有效池共 {total_universe} 只（数据源：{snapshot_source}），开始并发拉取近 20 日 K 线（线程={workers}）...",
+    )
+
+    extracted: list[tuple[dict[str, Any], dict[str, float], dict[str, float] | None, dict[str, float] | None]] = []
+    done_count = 0
+    kline_ok = 0
+    kline_fail = 0
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [
+            executor.submit(
+                ashare_screener.fetch_kline_with_fallback,
+                item,
+                20,
+                cancel_event,
+            )
+            for item in universe
+        ]
+        for fut in as_completed(futures):
+            if cancel_event is not None and cancel_event.is_set():
+                for pending in futures:
+                    pending.cancel()
+                raise ashare_screener.ScreeningCancelled("任务已取消")
+
+            done_count += 1
+            item, kdf, source = fut.result()
+            if source == "cancelled":
+                raise ashare_screener.ScreeningCancelled("任务已取消")
+
+            if source in ("tx", "em", "cache") and kdf is not None and not kdf.empty:
+                kline_ok += 1
+                mon_m = _extract_day_metrics(kdf, mon_date)
+                if mon_m is not None and mon_m["volume"] > 0:
+                    tue_m = _extract_day_metrics(kdf, tue_date)
+                    wed_m = _extract_day_metrics(kdf, wed_date)
+                    extracted.append((item, mon_m, tue_m, wed_m))
+            else:
+                kline_fail += 1
+
+            if done_count % 50 == 0 or done_count == total_universe:
+                pct = 15.0 + 78.0 * (done_count / max(1, total_universe))
+                _emit(
+                    "并发拉取周内日线",
+                    round(pct, 1),
+                    done_count,
+                    total_universe,
+                    len(extracted),
+                    f"日线进度 {done_count}/{total_universe}（成功 {kline_ok}，含周一有效成交量 {len(extracted)}）"
+                    if done_count % 250 == 0 or done_count == total_universe
+                    else None,
+                )
+
+    _emit("筛选 Top1000 与交集", 95.0, total_universe, total_universe, 0, "正在按周一成交量排序取 Top 1000 并计算周二/周三放量池交集...")
+
+    extracted.sort(key=lambda entry: entry[1]["volume"], reverse=True)
+    top1000 = extracted[:1000]
+
+    tuesday_pool: list[dict[str, Any]] = []
+    wednesday_pool: list[dict[str, Any]] = []
+    overlap_pool: list[dict[str, Any]] = []
+
+    for rank, (item, mon_m, tue_m, wed_m) in enumerate(top1000, start=1):
+        in_tue = tue_m is not None and tue_m["volume"] > mon_m["volume"]
+        in_wed = wed_m is not None and wed_m["volume"] > mon_m["volume"]
+        if not in_tue and not in_wed:
+            continue
+
+        rec = _build_pool_record(
+            item=item,
+            rank=rank,
+            mon=mon_m,
+            tue=tue_m,
+            wed=wed_m,
+            mon_date=mon_date,
+            tue_date=tue_date,
+            wed_date=wed_date,
+            in_tuesday_pool=in_tue,
+            in_wednesday_pool=in_wed,
+        )
+        if in_tue:
+            tuesday_pool.append(rec)
+        if in_wed:
+            wednesday_pool.append(rec)
+        if in_tue and in_wed:
+            overlap_pool.append(rec)
+
+    tuesday_pool.sort(key=lambda r: (r.get("tue_vs_mon_ratio") or 0.0), reverse=True)
+    wednesday_pool.sort(key=lambda r: (r.get("wed_vs_mon_ratio") or 0.0), reverse=True)
+    overlap_pool.sort(
+        key=lambda r: ((r.get("wed_vs_mon_ratio") or 0.0), (r.get("tue_vs_mon_ratio") or 0.0)),
+        reverse=True,
+    )
+
+    duration = round(time.time() - t0, 2)
+    _emit(
+        "完成",
+        100.0,
+        total_universe,
+        total_universe,
+        len(overlap_pool),
+        f"周三见筛选完成：周一 Top {len(top1000)} → 周二池 {len(tuesday_pool)} 只，周三池 {len(wednesday_pool)} 只，重合 {len(overlap_pool)} 只（耗时 {duration}s）。",
+    )
+
+    return {
+        "week_monday": mon_date,
+        "mon_date": mon_date,
+        "tue_date": tue_date,
+        "wed_date": wed_date,
+        "available_weeks": available_weeks,
+        "data_source": snapshot_source,
+        "duration_sec": duration,
+        "stats": {
+            "universe_count": total_universe,
+            "kline_ok": kline_ok,
+            "kline_fail": kline_fail,
+            "monday_top_count": len(top1000),
+            "tuesday_pool_count": len(tuesday_pool),
+            "wednesday_pool_count": len(wednesday_pool),
+            "overlap_count": len(overlap_pool),
+        },
+        "overlap_pool": overlap_pool,
+        "tuesday_pool": tuesday_pool,
+        "wednesday_pool": wednesday_pool,
+    }

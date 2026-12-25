@@ -562,3 +562,61 @@ export interface ThemeImportResponse {
   warnings: string[];
   themes: ThemeImportThemeReport[];
 }
+
+export interface WednesdayAvailableWeek {
+  week_monday: string;
+  mon_date: string;
+  tue_date: string;
+  wed_date: string;
+  label: string;
+}
+
+export interface WednesdayStockRow {
+  code: string;
+  symbol: string;
+  tx_symbol: string;
+  name: string;
+  board: string;
+  close: number;
+  change_pct: number | null;
+  mon_date: string;
+  tue_date: string;
+  wed_date: string;
+  mon_vol_rank: number;
+  mon_vol: number;
+  tue_vol: number | null;
+  wed_vol: number | null;
+  tue_vs_mon_ratio: number | null;
+  wed_vs_mon_ratio: number | null;
+  mon_change_pct: number | null;
+  tue_change_pct: number | null;
+  wed_change_pct: number | null;
+  in_tuesday_pool: boolean;
+  in_wednesday_pool: boolean;
+  mcap_yi: number | null;
+}
+
+export interface WednesdayRunDetail {
+  id: number;
+  week_monday: string;
+  mon_date: string;
+  tue_date: string;
+  wed_date: string;
+  data_source: string | null;
+  duration_sec: number;
+  stats: {
+    universe_count?: number;
+    kline_ok?: number;
+    kline_fail?: number;
+    monday_top_count?: number;
+    tuesday_pool_count?: number;
+    wednesday_pool_count?: number;
+    overlap_count?: number;
+  };
+  available_weeks: WednesdayAvailableWeek[];
+  overlap_pool: WednesdayStockRow[];
+  tuesday_pool: WednesdayStockRow[];
+  wednesday_pool: WednesdayStockRow[];
+  created_at: string;
+}
+

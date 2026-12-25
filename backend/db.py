@@ -199,6 +199,22 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_stock_themes_theme_id ON stock_themes(theme_id);
                 CREATE INDEX IF NOT EXISTS idx_stock_themes_symbol ON stock_themes(symbol);
+
+                CREATE TABLE IF NOT EXISTS wednesday_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    week_monday TEXT NOT NULL,
+                    mon_date TEXT NOT NULL,
+                    tue_date TEXT NOT NULL,
+                    wed_date TEXT NOT NULL,
+                    data_source TEXT,
+                    duration_sec REAL NOT NULL DEFAULT 0.0,
+                    stats_json TEXT NOT NULL DEFAULT '{}',
+                    available_weeks_json TEXT NOT NULL DEFAULT '[]',
+                    overlap_json TEXT NOT NULL DEFAULT '[]',
+                    tuesday_json TEXT NOT NULL DEFAULT '[]',
+                    wednesday_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             run_cols = {
@@ -1891,3 +1907,75 @@ class Database:
             "last_theme_id": last_theme_id,
             "themes": theme_reports,
         }
+
+    # ------------------------------------------------------------------
+    # Wednesday ("周三见") runs persistence
+    # ------------------------------------------------------------------
+
+    def save_wednesday_run(self, payload: dict[str, Any]) -> int:
+        now = _now_iso()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO wednesday_runs (
+                    week_monday, mon_date, tue_date, wed_date,
+                    data_source, duration_sec, stats_json, available_weeks_json,
+                    overlap_json, tuesday_json, wednesday_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload["week_monday"],
+                    payload["mon_date"],
+                    payload["tue_date"],
+                    payload["wed_date"],
+                    payload.get("data_source"),
+                    float(payload.get("duration_sec") or 0.0),
+                    json.dumps(payload.get("stats") or {}, ensure_ascii=False),
+                    json.dumps(payload.get("available_weeks") or [], ensure_ascii=False),
+                    json.dumps(payload.get("overlap_pool") or [], ensure_ascii=False),
+                    json.dumps(payload.get("tuesday_pool") or [], ensure_ascii=False),
+                    json.dumps(payload.get("wednesday_pool") or [], ensure_ascii=False),
+                    now,
+                ),
+            )
+            conn.commit()
+            assert cur.lastrowid is not None
+            return int(cur.lastrowid)
+
+    def _row_to_wednesday_detail(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "week_monday": str(row["week_monday"]),
+            "mon_date": str(row["mon_date"]),
+            "tue_date": str(row["tue_date"]),
+            "wed_date": str(row["wed_date"]),
+            "data_source": row["data_source"],
+            "duration_sec": float(row["duration_sec"] or 0.0),
+            "stats": json.loads(row["stats_json"] or "{}"),
+            "available_weeks": json.loads(row["available_weeks_json"] or "[]"),
+            "overlap_pool": json.loads(row["overlap_json"] or "[]"),
+            "tuesday_pool": json.loads(row["tuesday_json"] or "[]"),
+            "wednesday_pool": json.loads(row["wednesday_json"] or "[]"),
+            "created_at": str(row["created_at"]),
+        }
+
+    def get_latest_wednesday_run(self) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM wednesday_runs ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            return self._row_to_wednesday_detail(row)
+
+    def get_wednesday_run(self, run_id: int) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM wednesday_runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return self._row_to_wednesday_detail(row)
+
