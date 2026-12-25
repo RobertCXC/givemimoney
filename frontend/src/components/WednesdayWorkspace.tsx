@@ -34,6 +34,7 @@ interface WednesdayWorkspaceProps {
 
 type SortKey =
   | 'mon_vol_rank'
+  | 'core_themes'
   | 'close'
   | 'change_pct'
   | 'live_price'
@@ -184,6 +185,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
     if (key === 'live_vs_mon_ratio') {
       return lq && r.mon_vol > 0 ? lq.volumeHand / r.mon_vol : null;
     }
+    if (key === 'core_themes') return null;
     const v = r[key];
     return v == null ? null : Number(v);
   };
@@ -201,6 +203,16 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
       : rows;
 
     return [...filtered].sort((a, b) => {
+      if (sortKey === 'core_themes') {
+        const ta = (a.core_themes || []).join(' / ');
+        const tb = (b.core_themes || []).join(' / ');
+        if (!ta && !tb) return 0;
+        if (!ta) return 1;
+        if (!tb) return -1;
+        const cmp = ta.localeCompare(tb, 'zh-CN');
+        if (cmp !== 0) return sortAsc ? cmp : -cmp;
+        return (b.wed_vs_mon_ratio ?? 0) - (a.wed_vs_mon_ratio ?? 0);
+      }
       const va = getSortValue(a, sortKey);
       const vb = getSortValue(b, sortKey);
       if (va == null && vb == null) return 0;
@@ -216,7 +228,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
       setSortAsc((prev) => !prev);
     } else {
       setSortKey(key);
-      setSortAsc(key === 'mon_vol_rank');
+      setSortAsc(key === 'mon_vol_rank' || key === 'core_themes');
     }
   };
 
@@ -308,7 +320,12 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
               <tr className="bg-canvas/70 border-b border-hairline text-ink-secondary">
                 <th className="py-2 px-3 font-medium">代码 / 名称</th>
                 <th className="py-2 px-2.5 font-medium">板块</th>
-                <th className="py-2 px-2.5 font-medium">核心主题</th>
+                <th
+                  onClick={() => handleSort('core_themes')}
+                  className="py-2 px-2.5 font-medium cursor-pointer hover:text-ink select-none"
+                >
+                  核心主题{renderSortArrow('core_themes')}
+                </th>
                 {showLiveCols && (
                   <>
                     <th
