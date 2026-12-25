@@ -92,6 +92,7 @@ interface PoolTableProps {
   runId: number;
   weekMonday: string;
   isStatic?: boolean;
+  defaultHideHistoryCols?: boolean;
   liveQuotes?: Record<string, LiveQuote>;
   liveControls?: React.ReactNode;
   colorScheme: ColorScheme;
@@ -161,6 +162,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
   runId,
   weekMonday,
   isStatic,
+  defaultHideHistoryCols = false,
   liveQuotes,
   liveControls,
   colorScheme,
@@ -170,8 +172,9 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>(defaultSortKey);
   const [sortAsc, setSortAsc] = useState(false);
+  const [showHistoryCols, setShowHistoryCols] = useState(!defaultHideHistoryCols);
 
-  const showLiveCols = Boolean(liveQuotes && Object.keys(liveQuotes).length > 0);
+  const showLiveCols = liveQuotes !== undefined;
 
   const getSortValue = (r: WednesdayStockRow, key: SortKey): number | null => {
     const lq = liveQuotes?.[r.code];
@@ -230,6 +233,15 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {liveControls}
+          {defaultHideHistoryCols && (
+            <button
+              type="button"
+              onClick={() => setShowHistoryCols((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-control bg-surface hover:bg-row-hover text-xs font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
+            >
+              {showHistoryCols ? '隐藏周一~周三' : '显示周一~周三'}
+            </button>
+          )}
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -295,24 +307,6 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
               <tr className="bg-canvas/70 border-b border-hairline text-ink-secondary">
                 <th className="py-2 px-3 font-medium">代码 / 名称</th>
                 <th className="py-2 px-2.5 font-medium">板块</th>
-                <th
-                  onClick={() => handleSort('mon_vol_rank')}
-                  className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                >
-                  周一量排{renderSortArrow('mon_vol_rank')}
-                </th>
-                <th
-                  onClick={() => handleSort('close')}
-                  className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                >
-                  周三收盘{renderSortArrow('close')}
-                </th>
-                <th
-                  onClick={() => handleSort('change_pct')}
-                  className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                >
-                  周三涨跌{renderSortArrow('change_pct')}
-                </th>
                 {showLiveCols && (
                   <>
                     <th
@@ -341,36 +335,58 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                     </th>
                   </>
                 )}
-                <th
-                  onClick={() => handleSort('mon_vol')}
-                  className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                >
-                  周一成交量{renderSortArrow('mon_vol')}
-                </th>
-                <th
-                  onClick={() => handleSort('tue_vol')}
-                  className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                >
-                  周二成交量{renderSortArrow('tue_vol')}
-                </th>
-                <th
-                  onClick={() => handleSort('tue_vs_mon_ratio')}
-                  className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                >
-                  周二/周一{renderSortArrow('tue_vs_mon_ratio')}
-                </th>
-                <th
-                  onClick={() => handleSort('wed_vol')}
-                  className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                >
-                  周三成交量{renderSortArrow('wed_vol')}
-                </th>
-                <th
-                  onClick={() => handleSort('wed_vs_mon_ratio')}
-                  className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                >
-                  周三/周一{renderSortArrow('wed_vs_mon_ratio')}
-                </th>
+                {showHistoryCols && (
+                  <>
+                    <th
+                      onClick={() => handleSort('mon_vol_rank')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                    >
+                      周一量排{renderSortArrow('mon_vol_rank')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('close')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                    >
+                      周三收盘{renderSortArrow('close')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('change_pct')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                    >
+                      周三涨跌{renderSortArrow('change_pct')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('mon_vol')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                    >
+                      周一成交量{renderSortArrow('mon_vol')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('tue_vol')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                    >
+                      周二成交量{renderSortArrow('tue_vol')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('tue_vs_mon_ratio')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                    >
+                      周二/周一{renderSortArrow('tue_vs_mon_ratio')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('wed_vol')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                    >
+                      周三成交量{renderSortArrow('wed_vol')}
+                    </th>
+                    <th
+                      onClick={() => handleSort('wed_vs_mon_ratio')}
+                      className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                    >
+                      周三/周一{renderSortArrow('wed_vs_mon_ratio')}
+                    </th>
+                  </>
+                )}
                 <th
                   onClick={() => handleSort('mcap_yi')}
                   className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
@@ -400,20 +416,6 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                       {row.board}
                     </span>
                   </td>
-                  <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                    #{row.mon_vol_rank}
-                  </td>
-                  <td className="py-2 px-2.5 text-right tabular-nums font-medium text-ink">
-                    {row.close.toFixed(2)}
-                  </td>
-                  <td
-                    className={`py-2 px-2.5 text-right tabular-nums font-medium ${pctColorClass(
-                      row.change_pct,
-                      colorScheme,
-                    )}`}
-                  >
-                    {formatPct(row.change_pct)}
-                  </td>
                   {showLiveCols && (
                     <>
                       <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
@@ -435,21 +437,39 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                       </td>
                     </>
                   )}
-                  <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                    {formatVolumeWanShou(row.mon_vol)}
-                  </td>
-                  <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                    {formatVolumeWanShou(row.tue_vol)}
-                  </td>
-                  <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
-                    {row.tue_vs_mon_ratio != null ? `${row.tue_vs_mon_ratio.toFixed(2)}x` : '-'}
-                  </td>
-                  <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                    {formatVolumeWanShou(row.wed_vol)}
-                  </td>
-                  <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
-                    {row.wed_vs_mon_ratio != null ? `${row.wed_vs_mon_ratio.toFixed(2)}x` : '-'}
-                  </td>
+                  {showHistoryCols && (
+                    <>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                        #{row.mon_vol_rank}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums font-medium text-ink">
+                        {row.close.toFixed(2)}
+                      </td>
+                      <td
+                        className={`py-2 px-2.5 text-right tabular-nums font-medium ${pctColorClass(
+                          row.change_pct,
+                          colorScheme,
+                        )}`}
+                      >
+                        {formatPct(row.change_pct)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                        {formatVolumeWanShou(row.mon_vol)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                        {formatVolumeWanShou(row.tue_vol)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
+                        {row.tue_vs_mon_ratio != null ? `${row.tue_vs_mon_ratio.toFixed(2)}x` : '-'}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                        {formatVolumeWanShou(row.wed_vol)}
+                      </td>
+                      <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
+                        {row.wed_vs_mon_ratio != null ? `${row.wed_vs_mon_ratio.toFixed(2)}x` : '-'}
+                      </td>
+                    </>
+                  )}
                   <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
                     {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
                   </td>
@@ -524,7 +544,10 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     setLiveUpdatedAt(null);
     setLiveSource(null);
     setLiveError(null);
-  }, [detail?.week_monday]);
+    if (detail && detail.overlap_pool.length > 0) {
+      void handleRefreshLive();
+    }
+  }, [detail?.week_monday, handleRefreshLive]);
 
   useEffect(() => {
     if (refreshIntervalSec <= 0 || !detail || detail.overlap_pool.length === 0) {
@@ -708,6 +731,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                 runId={detail.id}
                 weekMonday={detail.week_monday}
                 isStatic={isStatic}
+                defaultHideHistoryCols
                 liveQuotes={liveQuotes}
                 liveControls={
                   <div className="inline-flex items-center gap-1.5">
