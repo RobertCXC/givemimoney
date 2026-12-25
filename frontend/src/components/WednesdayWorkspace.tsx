@@ -33,27 +33,30 @@ interface WednesdayWorkspaceProps {
 }
 
 type SortKey =
-  | 'mon_vol_rank'
+  | 'mon_amount_rank'
   | 'core_themes'
   | 'close'
   | 'change_pct'
   | 'live_price'
   | 'live_change_pct'
-  | 'live_vol'
+  | 'live_amount'
   | 'live_vs_mon_ratio'
-  | 'mon_vol'
-  | 'tue_vol'
-  | 'wed_vol'
+  | 'mon_amount'
+  | 'tue_amount'
+  | 'wed_amount'
   | 'tue_vs_mon_ratio'
   | 'wed_vs_mon_ratio'
   | 'mcap_yi';
 
-function formatVolumeWanShou(volHand: number | null | undefined): string {
-  if (volHand == null || Number.isNaN(volHand)) return '-';
-  if (volHand >= 10000) {
-    return `${(volHand / 10000).toFixed(2)} 万手`;
+function formatAmountYuan(amountYuan: number | null | undefined): string {
+  if (amountYuan == null || Number.isNaN(amountYuan)) return '-';
+  if (amountYuan >= 1e8) {
+    return `${(amountYuan / 1e8).toFixed(2)} 亿`;
   }
-  return `${Math.round(volHand).toLocaleString()} 手`;
+  if (amountYuan >= 1e4) {
+    return `${Math.round(amountYuan / 1e4).toLocaleString()} 万`;
+  }
+  return `${Math.round(amountYuan).toLocaleString()} 元`;
 }
 
 function formatPct(val: number | null | undefined): string {
@@ -121,10 +124,10 @@ function downloadStaticWednesdayExport(
       'board',
       'close',
       'change_pct',
-      'mon_vol_rank',
-      'mon_vol',
-      'tue_vol',
-      'wed_vol',
+      'mon_amount_rank',
+      'mon_amount',
+      'tue_amount',
+      'wed_amount',
       'tue_vs_mon_ratio',
       'wed_vs_mon_ratio',
       'mon_change_pct',
@@ -181,9 +184,13 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
     const lq = liveQuotes?.[r.code];
     if (key === 'live_price') return lq ? lq.price : null;
     if (key === 'live_change_pct') return lq ? lq.changePct : null;
-    if (key === 'live_vol') return lq ? lq.volumeHand : null;
+    if (key === 'live_amount') return lq ? lq.amountYuan : null;
     if (key === 'live_vs_mon_ratio') {
-      return lq && r.mon_vol > 0 ? lq.volumeHand / r.mon_vol : null;
+      return lq && r.mon_amount && r.mon_amount > 0 ? lq.amountYuan / r.mon_amount : null;
+    }
+    if (key === 'mon_amount_rank') {
+      const rank = r.mon_amount_rank ?? r.mon_vol_rank;
+      return rank == null ? null : Number(rank);
     }
     if (key === 'core_themes') return null;
     const v = r[key];
@@ -228,7 +235,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
       setSortAsc((prev) => !prev);
     } else {
       setSortKey(key);
-      setSortAsc(key === 'mon_vol_rank' || key === 'core_themes');
+      setSortAsc(key === 'mon_amount_rank' || key === 'core_themes');
     }
   };
 
@@ -341,10 +348,10 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                       实时涨跌{renderSortArrow('live_change_pct')}
                     </th>
                     <th
-                      onClick={() => handleSort('live_vol')}
+                      onClick={() => handleSort('live_amount')}
                       className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
                     >
-                      实时成交量{renderSortArrow('live_vol')}
+                      实时成交额{renderSortArrow('live_amount')}
                     </th>
                     <th
                       onClick={() => handleSort('live_vs_mon_ratio')}
@@ -357,10 +364,10 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                 {showHistoryCols && (
                   <>
                     <th
-                      onClick={() => handleSort('mon_vol_rank')}
+                      onClick={() => handleSort('mon_amount_rank')}
                       className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
                     >
-                      周一量排{renderSortArrow('mon_vol_rank')}
+                      周一额排{renderSortArrow('mon_amount_rank')}
                     </th>
                     <th
                       onClick={() => handleSort('close')}
@@ -375,16 +382,16 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                       周三涨跌{renderSortArrow('change_pct')}
                     </th>
                     <th
-                      onClick={() => handleSort('mon_vol')}
+                      onClick={() => handleSort('mon_amount')}
                       className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
                     >
-                      周一成交量{renderSortArrow('mon_vol')}
+                      周一成交额{renderSortArrow('mon_amount')}
                     </th>
                     <th
-                      onClick={() => handleSort('tue_vol')}
+                      onClick={() => handleSort('tue_amount')}
                       className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
                     >
-                      周二成交量{renderSortArrow('tue_vol')}
+                      周二成交额{renderSortArrow('tue_amount')}
                     </th>
                     <th
                       onClick={() => handleSort('tue_vs_mon_ratio')}
@@ -393,10 +400,10 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                       周二/周一{renderSortArrow('tue_vs_mon_ratio')}
                     </th>
                     <th
-                      onClick={() => handleSort('wed_vol')}
+                      onClick={() => handleSort('wed_amount')}
                       className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
                     >
-                      周三成交量{renderSortArrow('wed_vol')}
+                      周三成交额{renderSortArrow('wed_amount')}
                     </th>
                     <th
                       onClick={() => handleSort('wed_vs_mon_ratio')}
@@ -419,7 +426,10 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
               {filteredAndSorted.map((row) => {
                 const lq = liveQuotes?.[row.code];
                 const liveRatio =
-                  lq && row.mon_vol > 0 ? lq.volumeHand / row.mon_vol : null;
+                  lq && row.mon_amount && row.mon_amount > 0
+                    ? lq.amountYuan / row.mon_amount
+                    : null;
+                const rankVal = row.mon_amount_rank ?? row.mon_vol_rank;
                 const themes = (row.core_themes || []).slice(0, 2);
                 return (
                 <tr
@@ -470,7 +480,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                         {lq ? formatPct(lq.changePct) : '-'}
                       </td>
                       <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary bg-brand/5">
-                        {lq ? formatVolumeWanShou(lq.volumeHand) : '-'}
+                        {lq ? formatAmountYuan(lq.amountYuan) : '-'}
                       </td>
                       <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand bg-brand/5">
                         {liveRatio != null ? `${liveRatio.toFixed(2)}x` : '-'}
@@ -480,7 +490,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                   {showHistoryCols && (
                     <>
                       <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                        #{row.mon_vol_rank}
+                        {rankVal != null ? `#${rankVal}` : '-'}
                       </td>
                       <td className="py-2 px-2.5 text-right tabular-nums font-medium text-ink">
                         {row.close.toFixed(2)}
@@ -494,16 +504,16 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                         {formatPct(row.change_pct)}
                       </td>
                       <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                        {formatVolumeWanShou(row.mon_vol)}
+                        {formatAmountYuan(row.mon_amount)}
                       </td>
                       <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                        {formatVolumeWanShou(row.tue_vol)}
+                        {formatAmountYuan(row.tue_amount)}
                       </td>
                       <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
                         {row.tue_vs_mon_ratio != null ? `${row.tue_vs_mon_ratio.toFixed(2)}x` : '-'}
                       </td>
                       <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                        {formatVolumeWanShou(row.wed_vol)}
+                        {formatAmountYuan(row.wed_amount)}
                       </td>
                       <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
                         {row.wed_vs_mon_ratio != null ? `${row.wed_vs_mon_ratio.toFixed(2)}x` : '-'}
@@ -616,15 +626,15 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                 <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-brand/10 text-brand">
                   <Sparkles className="w-3.5 h-3.5" />
                 </span>
-                <h2 className="text-base font-semibold text-ink">周三见 · A 股周内放量交集筛选</h2>
+                <h2 className="text-base font-semibold text-ink">周三见 · A 股周内成交额放大交集筛选</h2>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-canvas border border-hairline text-ink-secondary">
                   主板 + 创业板 + 科创板 · 剔除 ST / 北交所
                 </span>
               </div>
               <p className="text-xs text-ink-secondary">
-                每周一重置：提取周一成交量 <strong className="text-ink">Top 1000</strong> 作为基准池，分别筛选
-                <strong className="text-ink"> 周二成交量 &gt; 周一（周二池）</strong> 与
-                <strong className="text-ink"> 周三成交量 &gt; 周一（周三池）</strong>，默认展示两池重合标的。
+                每周一重置：提取周一成交金额 <strong className="text-ink">Top 1000</strong> 作为基准池，分别筛选
+                <strong className="text-ink"> 周二成交金额 &gt; 周一（周二池）</strong> 与
+                <strong className="text-ink"> 周三成交金额 &gt; 周一（周三池）</strong>，默认展示两池重合标的。
               </p>
             </div>
 
@@ -697,7 +707,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             <div className="max-w-md mx-auto space-y-2">
               <p className="text-sm font-medium text-ink">尚未运行「周三见」筛选</p>
               <p className="text-xs text-ink-muted">
-                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线并自动提取本周一 Top 1000、周二池、周三池及重合结果。
+                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线并自动提取本周一成交额 Top 1000、周二池、周三池及重合结果。
               </p>
             </div>
           </section>
@@ -716,7 +726,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               </div>
 
               <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">周一成交量 Top 1000</div>
+                <div className="text-[11px] text-ink-muted">周一成交金额 Top 1000</div>
                 <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
                   {stats.monday_top_count ?? 1000}
                   <span className="text-xs font-normal text-ink-muted ml-1">只</span>
@@ -727,7 +737,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               </div>
 
               <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">周二放量池（&gt; 周一）</div>
+                <div className="text-[11px] text-ink-muted">周二池（成交额 &gt; 周一）</div>
                 <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
                   {detail.tuesday_pool.length}
                   <span className="text-xs font-normal text-ink-muted ml-1">只</span>
@@ -736,7 +746,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               </div>
 
               <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">周三放量池（&gt; 周一）</div>
+                <div className="text-[11px] text-ink-muted">周三池（成交额 &gt; 周一）</div>
                 <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
                   {detail.wednesday_pool.length}
                   <span className="text-xs font-normal text-ink-muted ml-1">只</span>
@@ -750,7 +760,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                   {detail.overlap_pool.length}
                   <span className="text-xs font-normal ml-1">只</span>
                 </div>
-                <div className="text-[11px] text-ink-muted">连续两日大于周一基准量</div>
+                <div className="text-[11px] text-ink-muted">连续两日成交额大于周一</div>
               </div>
             </section>
 
@@ -763,7 +773,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               )}
               <WednesdayPoolTable
                 title={`周二池 ∩ 周三池 重合标的（${detail.overlap_pool.length} 只）`}
-                subtitle={`同时满足「周二(${detail.tue_date})成交量 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交量 > 周一(${detail.mon_date})」${
+                subtitle={`同时满足「周二(${detail.tue_date})成交额 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交额 > 周一(${detail.mon_date})」${
                   liveUpdatedAt ? ` · ${liveSource || '实时'}更新于 ${liveUpdatedAt}` : ''
                 }`}
                 rows={detail.overlap_pool}
@@ -820,7 +830,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                     <ChevronRight className="w-4 h-4 text-ink-secondary" />
                   )}
                   <span className="text-sm font-semibold text-ink">
-                    周二池（周二成交量 &gt; 周一）
+                    周二池（周二成交额 &gt; 周一）
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-canvas border border-hairline text-ink-secondary tabular-nums">
                     {detail.tuesday_pool.length} 只
@@ -833,8 +843,8 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               {tuesdayExpanded && (
                 <div className="p-4 pt-2 border-t border-hairline">
                   <WednesdayPoolTable
-                    title={`周二放量池明细（${detail.tuesday_pool.length} 只）`}
-                    subtitle={`基准日 ${detail.mon_date} Top 1000 中，周二（${detail.tue_date}）成交量大于周一的标的`}
+                    title={`周二池明细（${detail.tuesday_pool.length} 只）`}
+                    subtitle={`基准日 ${detail.mon_date} Top 1000 中，周二（${detail.tue_date}）成交额大于周一的标的`}
                     rows={detail.tuesday_pool}
                     poolType="tuesday"
                     runId={detail.id}
@@ -862,7 +872,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                     <ChevronRight className="w-4 h-4 text-ink-secondary" />
                   )}
                   <span className="text-sm font-semibold text-ink">
-                    周三池（周三成交量 &gt; 周一）
+                    周三池（周三成交额 &gt; 周一）
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-canvas border border-hairline text-ink-secondary tabular-nums">
                     {detail.wednesday_pool.length} 只
@@ -875,8 +885,8 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               {wednesdayExpanded && (
                 <div className="p-4 pt-2 border-t border-hairline">
                   <WednesdayPoolTable
-                    title={`周三放量池明细（${detail.wednesday_pool.length} 只）`}
-                    subtitle={`基准日 ${detail.mon_date} Top 1000 中，周三（${detail.wed_date}）成交量大于周一的标的`}
+                    title={`周三池明细（${detail.wednesday_pool.length} 只）`}
+                    subtitle={`基准日 ${detail.mon_date} Top 1000 中，周三（${detail.wed_date}）成交额大于周一的标的`}
                     rows={detail.wednesday_pool}
                     poolType="wednesday"
                     runId={detail.id}

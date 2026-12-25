@@ -10,7 +10,7 @@ export interface LiveQuote {
   code: string;
   price: number;
   changePct: number;
-  volumeHand: number;
+  amountYuan: number;
 }
 
 function chunkArray<T>(items: T[], size: number): T[][] {
@@ -55,25 +55,26 @@ function fetchTencentBatch(txSymbols: string[], timeoutMs = 8000): Promise<Recor
         if (typeof raw !== 'string' || !raw) continue;
         const parts = raw.split('~');
         // Tencent qt format:
-        // [2]=code, [3]=price, [4]=prev_close, [32]=change_pct, [36]=volume(hand)
-        if (parts.length < 37) continue;
+        // [2]=code, [3]=price, [32]=change_pct,
+        // [35]="price/volume/amount_yuan", [37]=amount_wan (万元) across all boards
+        if (parts.length < 38) continue;
         const code = (parts[2] || sym.slice(2)).trim();
         const price = Number.parseFloat(parts[3]);
         const changePct = Number.parseFloat(parts[32]);
-        let volumeHand = Number.parseFloat(parts[36]);
-        // Tencent qt returns shares (股) for STAR Market (688/689) instead of hands (手)
-        if (
-          Number.isFinite(volumeHand) &&
-          (code.startsWith('688') || code.startsWith('689'))
-        ) {
-          volumeHand = volumeHand / 100;
-        }
+        const exactAmtStr = (parts[35] || '').split('/')[2];
+        const exactAmt = exactAmtStr ? Number.parseFloat(exactAmtStr) : Number.NaN;
+        const amtWan = Number.parseFloat(parts[37]);
+        const amountYuan = Number.isFinite(exactAmt) && exactAmt >= 0
+          ? exactAmt
+          : Number.isFinite(amtWan)
+            ? amtWan * 10000
+            : 0;
         if (Number.isFinite(price) && price > 0) {
           out[code] = {
             code,
             price,
             changePct: Number.isFinite(changePct) ? changePct : 0,
-            volumeHand: Number.isFinite(volumeHand) ? volumeHand : 0,
+            amountYuan,
           };
         }
         try {
@@ -108,7 +109,7 @@ function fetchEastmoneyBatch(
       .join(',');
     const url =
       `https://push2.eastmoney.com/api/qt/ulist.np/get` +
-      `?fltt=2&fields=f12,f2,f3,f5&secids=${encodeURIComponent(secids)}&cb=${cbName}`;
+      `?fltt=2&fields=f12,f2,f3,f6&secids=${encodeURIComponent(secids)}&cb=${cbName}`;
 
     const script = document.createElement('script');
     let settled = false;
@@ -145,13 +146,13 @@ function fetchEastmoneyBatch(
           const code = String(row.f12 ?? '').trim();
           const price = Number(row.f2);
           const changePct = Number(row.f3);
-          const volumeHand = Number(row.f5);
+          const amountYuan = Number(row.f6);
           if (code && Number.isFinite(price) && price > 0) {
             out[code] = {
               code,
               price,
               changePct: Number.isFinite(changePct) ? changePct : 0,
-              volumeHand: Number.isFinite(volumeHand) ? volumeHand : 0,
+              amountYuan: Number.isFinite(amountYuan) ? amountYuan : 0,
             };
           }
         }

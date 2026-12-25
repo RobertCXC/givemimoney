@@ -582,10 +582,14 @@ export interface WednesdayStockRow {
   mon_date: string;
   tue_date: string;
   wed_date: string;
-  mon_vol_rank: number;
-  mon_vol: number;
-  tue_vol: number | null;
-  wed_vol: number | null;
+  mon_amount_rank?: number;
+  mon_amount?: number;
+  tue_amount?: number | null;
+  wed_amount?: number | null;
+  mon_vol_rank?: number;
+  mon_vol?: number;
+  tue_vol?: number | null;
+  wed_vol?: number | null;
   tue_vs_mon_ratio: number | null;
   wed_vs_mon_ratio: number | null;
   mon_change_pct: number | null;

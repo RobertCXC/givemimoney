@@ -1,27 +1,36 @@
-"""Unit & API tests for the '周三见' Wednesday volume breakout screener."""
+"""Unit & API tests for the '周三见' Wednesday turnover amount breakout screener."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 import pandas as pd
 from fastapi.testclient import TestClient
 
+import ashare_screener
 from backend.main import create_app
 from backend.services import wednesday_service
 
 
-def _make_kline_df(vol_mon: float, vol_tue: float, vol_wed: float) -> pd.DataFrame:
+def _make_kline_df(
+    amt_mon: float,
+    amt_tue: float,
+    amt_wed: float,
+    vol_mon: float = 1000.0,
+    vol_tue: float = 1000.0,
+    vol_wed: float = 1000.0,
+) -> pd.DataFrame:
     return pd.DataFrame(
         [
-            {"date": "2026-12-18", "open": 10.0, "close": 10.0, "high": 10.2, "low": 9.8, "volume": 1000.0, "amount": 1e6},
-            {"date": "2026-12-21", "open": 10.0, "close": 10.5, "high": 10.6, "low": 9.9, "volume": vol_mon, "amount": vol_mon * 1000},
-            {"date": "2026-12-22", "open": 10.5, "close": 10.8, "high": 10.9, "low": 10.4, "volume": vol_tue, "amount": vol_tue * 1000},
-            {"date": "2026-12-23", "open": 10.8, "close": 11.2, "high": 11.3, "low": 10.7, "volume": vol_wed, "amount": vol_wed * 1000},
+            {"date": "2026-12-18", "open": 10.0, "close": 10.0, "high": 10.2, "low": 9.8, "volume": 1000.0, "amount": 1e8},
+            {"date": "2026-12-21", "open": 10.0, "close": 10.5, "high": 10.6, "low": 9.9, "volume": vol_mon, "amount": amt_mon},
+            {"date": "2026-12-22", "open": 10.5, "close": 10.8, "high": 10.9, "low": 10.4, "volume": vol_tue, "amount": amt_tue},
+            {"date": "2026-12-23", "open": 10.8, "close": 11.2, "high": 11.3, "low": 10.7, "volume": vol_wed, "amount": amt_wed},
         ]
     )
 
 
-def test_wednesday_screening_logic_and_exclusions(monkeypatch, tmp_path: Path):
+def test_wednesday_screening_by_amount_and_exclusions(monkeypatch, tmp_path: Path):
     raw_rows = [
         {"code": "600001", "tx_symbol": "sh600001", "em_secid": "1.600001", "name": "主板重合", "board": "沪主板", "state": "", "mcap_yuan": 1e10},
         {"code": "300001", "tx_symbol": "sz300001", "em_secid": "0.300001", "name": "创业仅周二", "board": "创业板", "state": "", "mcap_yuan": 1e10},
@@ -30,13 +39,15 @@ def test_wednesday_screening_logic_and_exclusions(monkeypatch, tmp_path: Path):
         {"code": "830001", "tx_symbol": "bj830001", "em_secid": "0.830001", "name": "北交测试", "board": "北交所", "state": "", "mcap_yuan": 1e10},
     ]
 
+    # Note: 600001 has shrinking share volume (5000 -> 4000 -> 3000) but rising turnover amount (5e8 -> 7e8 -> 8e8).
+    # Screening must follow turnover amount, not volume.
     kline_map = {
-        "sh000001": _make_kline_df(1e6, 1e6, 1e6),
-        "sh600001": _make_kline_df(5000.0, 7000.0, 8000.0),  # Mon=5000, Tue>Mon, Wed>Mon -> overlap
-        "sz300001": _make_kline_df(6000.0, 9000.0, 4000.0),  # Tue>Mon only
-        "sh688001": _make_kline_df(4000.0, 3000.0, 6000.0),  # Wed>Mon only
-        "sz000001": _make_kline_df(9999.0, 12000.0, 15000.0),  # ST excluded
-        "bj830001": _make_kline_df(9999.0, 12000.0, 15000.0),  # BSE excluded
+        "sh000001": _make_kline_df(1e11, 1e11, 1e11),
+        "sh600001": _make_kline_df(5e8, 7e8, 8e8, vol_mon=5000.0, vol_tue=4000.0, vol_wed=3000.0),
+        "sz300001": _make_kline_df(6e8, 9e8, 4e8, vol_mon=9000.0, vol_tue=5000.0, vol_wed=12000.0),
+        "sh688001": _make_kline_df(4e8, 3e8, 6e8),
+        "sz000001": _make_kline_df(9e8, 12e8, 15e8),  # ST excluded
+        "bj830001": _make_kline_df(9e8, 12e8, 15e8),  # BSE excluded
     }
 
     monkeypatch.setattr("ashare_screener.fetch_tencent_snapshot", lambda min_day_amount_yuan=0.0: raw_rows)
@@ -56,8 +67,35 @@ def test_wednesday_screening_logic_and_exclusions(monkeypatch, tmp_path: Path):
     assert res["wed_date"] == "2026-12-23"
     assert res["stats"]["universe_count"] == 3
     assert [r["code"] for r in res["overlap_pool"]] == ["600001"]
+    assert res["overlap_pool"][0]["mon_amount"] == 5e8
+    assert res["overlap_pool"][0]["mon_amount_rank"] == 2  # ranked behind 300001 (6e8)
+    assert res["overlap_pool"][0]["tue_vs_mon_ratio"] == 1.4
+    assert res["overlap_pool"][0]["wed_vs_mon_ratio"] == 1.6
     assert sorted(r["code"] for r in res["tuesday_pool"]) == ["300001", "600001"]
     assert sorted(r["code"] for r in res["wednesday_pool"]) == ["600001", "688001"]
+
+
+def test_fetch_kline_tencent_uses_exact_amount_row8(monkeypatch):
+    payload = {
+        "code": 0,
+        "data": {
+            "sh688981": {
+                "day": [
+                    ["2026-12-24", "111.62", "113.50", "113.59", "109.50", "30630174.00", {}, "1.53", "342925.93", "0.00", "0.00"],
+                ]
+            }
+        },
+    }
+    mock_resp = MagicMock(status_code=200)
+    mock_resp.json.return_value = payload
+    mock_sess = MagicMock()
+    mock_sess.get.return_value = mock_resp
+    monkeypatch.setattr(ashare_screener, "_get_thread_session", lambda: mock_sess)
+
+    df = ashare_screener.fetch_kline_tencent("sh688981", days=5)
+    assert df is not None
+    assert len(df) == 1
+    assert abs(float(df["amount"].iloc[0]) - 342925.93 * 10000.0) < 1e-3
 
 
 def test_wednesday_api_and_export(tmp_path: Path):
@@ -88,10 +126,10 @@ def test_wednesday_api_and_export(tmp_path: Path):
                     "mon_date": "2026-12-21",
                     "tue_date": "2026-12-22",
                     "wed_date": "2026-12-23",
-                    "mon_vol_rank": 10,
-                    "mon_vol": 5000,
-                    "tue_vol": 7000,
-                    "wed_vol": 8000,
+                    "mon_amount_rank": 10,
+                    "mon_amount": 500000000,
+                    "tue_amount": 700000000,
+                    "wed_amount": 800000000,
                     "tue_vs_mon_ratio": 1.4,
                     "wed_vs_mon_ratio": 1.6,
                     "mon_change_pct": 1.0,
@@ -114,6 +152,7 @@ def test_wednesday_api_and_export(tmp_path: Path):
 
     csv_resp = client.get(f"/api/wednesday/{run_id}/export?pool=overlap&format=csv")
     assert csv_resp.status_code == 200
+    assert "mon_amount_rank" in csv_resp.text
     assert "600001" in csv_resp.text
 
     codes_resp = client.get(f"/api/wednesday/{run_id}/export?pool=overlap&format=codes")
@@ -141,14 +180,14 @@ def test_daily_wednesday_script(monkeypatch, tmp_path: Path):
                 "wednesday_pool_count": 1,
                 "overlap_count": 1,
             },
-            "overlap_pool": [{"code": "600001", "name": "主板重合", "board": "沪主板", "mon_vol_rank": 1, "close": 11.2, "tue_vs_mon_ratio": 1.4, "wed_vs_mon_ratio": 1.6}],
+            "overlap_pool": [{"code": "600001", "name": "主板重合", "board": "沪主板", "mon_amount_rank": 1, "close": 11.2, "tue_vs_mon_ratio": 1.4, "wed_vs_mon_ratio": 1.6}],
             "tuesday_pool": [],
             "wednesday_pool": [],
         },
     )
     monkeypatch.setattr(
         "ashare_screener.fetch_kline_with_fallback",
-        lambda item, days=420, cancel_event=None: (item, _make_kline_df(5000.0, 7000.0, 8000.0), "tx"),
+        lambda item, days=420, cancel_event=None: (item, _make_kline_df(5e8, 7e8, 8e8), "tx"),
     )
 
     data_dir = tmp_path / "data"

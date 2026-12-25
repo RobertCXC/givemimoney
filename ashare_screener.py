@@ -749,6 +749,7 @@ def fetch_kline_tencent(
                 return None
 
             parsed = []
+            is_star = tx_symbol[2:].startswith(("688", "689"))
             for row in raw:
                 if not isinstance(row, list) or len(row) < 6:
                     continue
@@ -759,15 +760,20 @@ def fetch_kline_tencent(
                 v = _to_float(row[5])
                 if None in (o, c, h, l, v):
                     continue
-                parsed.append((str(row[0]), o, c, h, l, v))
+                # Tencent kline row[8] is exact daily turnover amount in 万元 (10,000 yuan)
+                amt_wan = _to_float(row[8]) if len(row) > 8 else None
+                if amt_wan is not None:
+                    amt_yuan = amt_wan * 10000.0
+                else:
+                    # Fallback estimate: STAR market row[5] is shares, others are hands (100 shares)
+                    amt_yuan = c * v if is_star else c * v * 100.0
+                parsed.append((str(row[0]), o, c, h, l, v, amt_yuan))
 
             if not parsed:
                 return None
             df = pd.DataFrame(
-                parsed, columns=["date", "open", "close", "high", "low", "volume"]
+                parsed, columns=["date", "open", "close", "high", "low", "volume", "amount"]
             )
-            # 腾讯 volume 单位为手（100股），近 20 日前复权价近似等于实际成交价，估算成交额（元）
-            df["amount"] = df["close"] * df["volume"] * 100.0
             return df
         except Exception:
             time.sleep(0.3 * (attempt + 1))

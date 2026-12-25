@@ -59,23 +59,24 @@ def _append_step_summary(detail: dict[str, object]) -> None:
     stats = detail.get("stats") or {}
     overlap = detail.get("overlap_pool") or []
     lines = [
-        f"## 周三见 A 股放量交集筛选（{detail['mon_date']} ~ {detail['wed_date']}）",
+        f"## 周三见 A 股成交额放大交集筛选（{detail['mon_date']} ~ {detail['wed_date']}）",
         "",
         f"- **数据源**：{detail.get('data_source') or '-'} | **耗时**：{detail.get('duration_sec')}s",
-        f"- **全 A 有效池**：{stats.get('universe_count', 0)} 只 → **周一 Top 1000**：{stats.get('monday_top_count', 0)} 只",
-        f"- **周二放量池**：{len(detail.get('tuesday_pool') or [])} 只 | **周三放量池**：{len(detail.get('wednesday_pool') or [])} 只 | **两池重合**：**{len(overlap)} 只**",
+        f"- **全 A 有效池**：{stats.get('universe_count', 0)} 只 → **周一成交额 Top 1000**：{stats.get('monday_top_count', 0)} 只",
+        f"- **周二池（>周一）**：{len(detail.get('tuesday_pool') or [])} 只 | **周三池（>周一）**：{len(detail.get('wednesday_pool') or [])} 只 | **两池重合**：**{len(overlap)} 只**",
         "",
     ]
     if overlap:
         lines.extend(
             [
-                "| 代码 | 名称 | 板块 | 周一量排 | 周三收盘 | 周二/周一 | 周三/周一 |",
+                "| 代码 | 名称 | 板块 | 周一额排 | 周三收盘 | 周二/周一 | 周三/周一 |",
                 "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
             ]
         )
         for row in overlap[:30]:
+            rank_val = row.get("mon_amount_rank") or row.get("mon_vol_rank") or "-"
             lines.append(
-                f"| `{row['code']}` | {row['name']} | {row['board']} | #{row['mon_vol_rank']} "
+                f"| `{row['code']}` | {row['name']} | {row['board']} | #{rank_val} "
                 f"| {row['close']} | {row['tue_vs_mon_ratio']}x | {row['wed_vs_mon_ratio']}x |"
             )
     with open(summary_path, "a", encoding="utf-8") as fh:

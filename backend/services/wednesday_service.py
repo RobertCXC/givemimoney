@@ -1,10 +1,10 @@
-"""Wednesday ("周三见") A-share volume breakout screening service.
+"""Wednesday ("周三见") A-share turnover amount breakout screening service.
 
 Rules:
 - Universe: All A-shares (Main Board, ChiNext, STAR Market), excluding ST/*ST/delisted/suspended and BSE (北交所).
-- Weekly reset: For the target week, rank all valid stocks by Monday's trading volume descending and take the Top 1000 as the weekly baseline pool.
-- Tuesday pool: Stocks in the Monday Top 1000 whose Tuesday volume > Monday volume.
-- Wednesday pool: Stocks in the Monday Top 1000 whose Wednesday volume > Monday volume.
+- Weekly reset: For the target week, rank all valid stocks by Monday's trading turnover amount (成交金额) descending and take the Top 1000 as the weekly baseline pool.
+- Tuesday pool: Stocks in the Monday Top 1000 whose Tuesday turnover amount > Monday turnover amount.
+- Wednesday pool: Stocks in the Monday Top 1000 whose Wednesday turnover amount > Monday turnover amount.
 - Final overlap: Intersection of Tuesday pool and Wednesday pool.
 """
 
@@ -289,11 +289,11 @@ def _build_pool_record(
 ) -> dict[str, Any]:
     code = str(item["code"])
     suffix = "SH" if str(item.get("tx_symbol", "")).startswith("sh") else "SZ"
-    mon_vol = mon["volume"]
-    tue_vol = tue["volume"] if tue else None
-    wed_vol = wed["volume"] if wed else None
-    tue_ratio = round(tue_vol / mon_vol, 2) if (tue_vol is not None and mon_vol > 0) else None
-    wed_ratio = round(wed_vol / mon_vol, 2) if (wed_vol is not None and mon_vol > 0) else None
+    mon_amt = mon["amount"]
+    tue_amt = tue["amount"] if tue else None
+    wed_amt = wed["amount"] if wed else None
+    tue_ratio = round(tue_amt / mon_amt, 2) if (tue_amt is not None and mon_amt > 0) else None
+    wed_ratio = round(wed_amt / mon_amt, 2) if (wed_amt is not None and mon_amt > 0) else None
 
     latest_close = (wed or tue or mon)["close"]
     latest_chg = (wed or tue or mon).get("change_pct")
@@ -309,10 +309,10 @@ def _build_pool_record(
         "mon_date": mon_date,
         "tue_date": tue_date,
         "wed_date": wed_date,
-        "mon_vol_rank": rank,
-        "mon_vol": round(mon_vol, 0),
-        "tue_vol": round(tue_vol, 0) if tue_vol is not None else None,
-        "wed_vol": round(wed_vol, 0) if wed_vol is not None else None,
+        "mon_amount_rank": rank,
+        "mon_amount": round(mon_amt, 0),
+        "tue_amount": round(tue_amt, 0) if tue_amt is not None else None,
+        "wed_amount": round(wed_amt, 0) if wed_amt is not None else None,
         "tue_vs_mon_ratio": tue_ratio,
         "wed_vs_mon_ratio": wed_ratio,
         "mon_change_pct": mon.get("change_pct"),
@@ -403,12 +403,8 @@ def execute_wednesday_screening(
 
             if source in ("tx", "em", "cache") and kdf is not None and not kdf.empty:
                 kline_ok += 1
-                code_str = str(item.get("code") or "")
-                if source != "em" and code_str.startswith(("688", "689")):
-                    kdf = kdf.copy()
-                    kdf["volume"] = kdf["volume"] / 100.0
                 mon_m = _extract_day_metrics(kdf, mon_date)
-                if mon_m is not None and mon_m["volume"] > 0:
+                if mon_m is not None and mon_m["amount"] > 0:
                     tue_m = _extract_day_metrics(kdf, tue_date)
                     wed_m = _extract_day_metrics(kdf, wed_date)
                     extracted.append((item, mon_m, tue_m, wed_m))
@@ -423,14 +419,14 @@ def execute_wednesday_screening(
                     done_count,
                     total_universe,
                     len(extracted),
-                    f"日线进度 {done_count}/{total_universe}（成功 {kline_ok}，含周一有效成交量 {len(extracted)}）"
+                    f"日线进度 {done_count}/{total_universe}（成功 {kline_ok}，含周一有效成交额 {len(extracted)}）"
                     if done_count % 250 == 0 or done_count == total_universe
                     else None,
                 )
 
-    _emit("筛选 Top1000 与交集", 95.0, total_universe, total_universe, 0, "正在按周一成交量排序取 Top 1000 并计算周二/周三放量池交集...")
+    _emit("筛选 Top1000 与交集", 95.0, total_universe, total_universe, 0, "正在按周一成交金额排序取 Top 1000 并计算周二/周三放量池交集...")
 
-    extracted.sort(key=lambda entry: entry[1]["volume"], reverse=True)
+    extracted.sort(key=lambda entry: entry[1]["amount"], reverse=True)
     top1000 = extracted[:1000]
 
     tuesday_pool: list[dict[str, Any]] = []
@@ -438,8 +434,8 @@ def execute_wednesday_screening(
     overlap_pool: list[dict[str, Any]] = []
 
     for rank, (item, mon_m, tue_m, wed_m) in enumerate(top1000, start=1):
-        in_tue = tue_m is not None and tue_m["volume"] > mon_m["volume"]
-        in_wed = wed_m is not None and wed_m["volume"] > mon_m["volume"]
+        in_tue = tue_m is not None and tue_m["amount"] > mon_m["amount"]
+        in_wed = wed_m is not None and wed_m["amount"] > mon_m["amount"]
         if not in_tue and not in_wed:
             continue
 
