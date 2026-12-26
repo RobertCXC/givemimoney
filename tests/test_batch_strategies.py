@@ -366,3 +366,174 @@ def test_dynamic_third_strategy_registration_works_automatically(tmp_path: Path)
         assert all(s["id"] != demo_id for s in us_strats)
     finally:
         _REGISTRY.pop(demo_id, None)
+
+
+def test_ashare_cache_downward_slicing_and_cst_timezone(monkeypatch) -> None:
+    """Longer cached A-share K-lines slice cleanly for shorter requests and honor CST timezone."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    # 10:00 UTC == 18:00 CST (market closed), regardless of host local TZ
+    utc_10 = datetime(2026, 12, 25, 10, 0, tzinfo=ZoneInfo("UTC"))
+    assert ashare_screener._is_ashare_market_closed(utc_10) is True
+    utc_02 = datetime(2026, 12, 25, 2, 0, tzinfo=ZoneInfo("UTC"))  # 10:00 CST (market open)
+    assert ashare_screener._is_ashare_market_closed(utc_02) is False
+
+    # Force closed-market branch and write 420-bar cache
+    monkeypatch.setattr(ashare_screener, "_is_ashare_market_closed", lambda now=None: True)
+    with ashare_screener._KLINE_CACHE_LOCK:
+        ashare_screener._KLINE_CACHE.clear()
+
+    dates = pd.date_range("2025-01-02", periods=420, freq="B").strftime("%Y-%m-%d").tolist()
+    df_420 = pd.DataFrame(
+        {
+            "date": dates,
+            "open": [10.0] * 420,
+            "close": [10.5] * 420,
+            "high": [10.8] * 420,
+            "low": [9.9] * 420,
+            "volume": [1000.0] * 420,
+            "amount": [1e7] * 420,
+        }
+    )
+    ashare_screener._set_cached_kline("sh600999", 420, df_420)
+
+    got_280 = ashare_screener._get_cached_kline("sh600999", 280)
+    assert got_280 is not None
+    assert len(got_280) == 280
+    assert got_280["date"].iloc[-1] == dates[-1]
+
+    got_12 = ashare_screener._get_cached_kline("sh600999", 12)
+    assert got_12 is not None
+    assert len(got_12) == 12
+    assert got_12["date"].iloc[0] == dates[-12]
+
+
+def test_ashare_batch_uses_per_stock_kline_days(monkeypatch) -> None:
+    """Stocks not in weekly_breakout pool should fetch 280 days instead of 420."""
+    import threading
+
+    rows = _make_mock_snapshot_rows()
+    # Make 600002 exceed weekly_breakout's perf_52w <= 95.0 cap so it only enters stage2
+    rows[1]["perf_52w"] = 120.0
+    requested_days: dict[str, int] = {}
+    mock_kdf = _make_mock_kdf()
+
+    def fake_snapshot(*args, **kwargs):
+        return rows, "Mock腾讯"
+
+    def fake_kline(item, days=320, cancel_event=None):
+        requested_days[item["code"]] = days
+        return item, mock_kdf.copy(), "tx"
+
+    monkeypatch.setattr(ashare_screener, "fetch_market_snapshot", fake_snapshot)
+    monkeypatch.setattr(ashare_screener, "fetch_kline_with_fallback", fake_kline)
+
+    execute_ashare_batch_screening(
+        strategies=["stage2", "weekly_breakout"],
+        params=AShareRunParams(scan_limit=100, workers=2),
+        emit=lambda *args: None,
+        cancel_event=threading.Event(),
+    )
+    assert requested_days["000001"] == 420
+    assert requested_days["600002"] == 280
+
+
+def test_us_yfinance_cache_downward_slicing_and_period_grouping(monkeypatch) -> None:
+    """2y yfinance cache slices cleanly to 18mo, and US batch groups downloads by ticker period."""
+    import threading
+    import livermore_sync
+    from backend.schemas import USRunParams
+    from backend.services.screener_service import execute_us_batch_screening
+
+    with livermore_sync._YF_CACHE_LOCK:
+        livermore_sync._YF_OHLCV_CACHE.clear()
+
+    dates_2y = pd.date_range("2025-01-02", periods=480, freq="B")
+    download_calls: list[tuple[tuple[str, ...], str]] = []
+
+    class _FakeYF:
+        @staticmethod
+        def download(tickers, period="18mo", **kwargs):
+            t_list = [tickers] if isinstance(tickers, str) else list(tickers)
+            download_calls.append((tuple(sorted(t_list)), period))
+            n = 480 if period == "2y" else 360
+            idx = dates_2y[-n:]
+            frames = {}
+            for sym in t_list:
+                for col in ("Open", "High", "Low", "Close", "Volume"):
+                    frames[(col, sym)] = pd.Series([100.0] * n, index=idx)
+            df = pd.DataFrame(frames)
+            df.columns = pd.MultiIndex.from_tuples(df.columns)
+            return df
+
+    monkeypatch.setattr(livermore_sync, "yf", _FakeYF)
+
+    # First call downloads 2y; second call for 18mo hits cache with zero downloads
+    res_2y = livermore_sync.fetch_yfinance_ohlcv_batch(["AAPL"], period="2y")
+    assert len(res_2y["AAPL"]) == 480
+    res_18m = livermore_sync.fetch_yfinance_ohlcv_batch(["AAPL"], period="18mo")
+    assert len(res_18m["AAPL"]) == 395
+    assert len(download_calls) == 1
+
+    # Batch with stage2 (18mo only for STG2) + weekly_breakout (2y only for WKLY)
+    download_calls.clear()
+    with livermore_sync._YF_CACHE_LOCK:
+        livermore_sync._YF_OHLCV_CACHE.clear()
+
+    def _fake_tv(strategy="stage2", limit=None, timeout=15):
+        if strategy == "weekly_breakout":
+            return (
+                [
+                    {
+                        "name": "WKLY",
+                        "description": "Weekly Corp",
+                        "exchange": "NYSE",
+                        "close": 50.0,
+                        "change": 3.0,
+                        "volume": 200_000,
+                        "average_volume_30d_calc": 500_000,
+                        "relative_volume_10d_calc": 2.0,
+                        "market_cap_basic": 10e9,
+                        "price_52_week_high": 52.0,
+                        "price_52_week_low": 30.0,
+                    }
+                ],
+                1,
+            )
+        return (
+            [
+                {
+                    "name": "STG2",
+                    "description": "Stage2 Corp",
+                    "exchange": "NASDAQ",
+                    "close": 60.0,
+                    "change": 2.0,
+                    "volume": 300_000,
+                    "average_volume_30d_calc": 500_000,
+                    "relative_volume_10d_calc": 1.2,
+                    "market_cap_basic": 10e9,
+                    "SMA10": 59.0,
+                    "SMA50": 55.0,
+                    "SMA150": 50.0,
+                    "SMA200": 45.0,
+                    "price_52_week_high": 62.0,
+                    "price_52_week_low": 30.0,
+                    "Perf.3M": 20.0,
+                    "Perf.6M": 35.0,
+                    "Perf.Y": 60.0,
+                }
+            ],
+            1,
+        )
+
+    monkeypatch.setattr(livermore_sync, "fetch_tradingview_candidates", _fake_tv)
+    execute_us_batch_screening(
+        strategies=["stage2", "weekly_breakout"],
+        params=USRunParams(top=30, use_yfinance=True),
+        emit=lambda *args: None,
+        cancel_event=threading.Event(),
+    )
+    assert (("WKLY",), "2y") in download_calls
+    assert (("STG2",), "18mo") in download_calls
+

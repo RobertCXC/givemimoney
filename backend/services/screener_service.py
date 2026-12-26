@@ -145,6 +145,7 @@ def _run_ashare_for_specs(
     pre_stats_map: dict[str, dict[str, int]] = {}
     union_items: dict[str, dict[str, Any]] = {}
     code_to_specs: dict[str, list[StrategySpec]] = {}
+    code_to_kline_days: dict[str, int] = {}
     total_pre_candidates = 0
 
     for spec in specs:
@@ -154,11 +155,16 @@ def _run_ashare_for_specs(
         cands, pre_stats = spec.ashare_prefilter(raw_rows, params)
         pre_stats_map[spec.id] = pre_stats
         total_pre_candidates += len(cands)
+        spec_days = max(120, int(getattr(spec, "ashare_kline_days", ashare_screener.DEFAULT_KLINE_DAYS)))
         for item in cands:
             code = str(item["code"])
             if code not in union_items:
                 union_items[code] = item
                 code_to_specs[code] = []
+                code_to_kline_days[code] = spec_days
+            else:
+                if spec_days > code_to_kline_days[code]:
+                    code_to_kline_days[code] = spec_days
             code_to_specs[code].append(spec)
 
     union_candidates = list(union_items.values())
@@ -196,18 +202,12 @@ def _run_ashare_for_specs(
         done_count = 0
         total_union = len(union_candidates)
 
-        kline_days = (
-            ashare_screener.WEEKLY_KLINE_DAYS
-            if any(s.id == "weekly_breakout" for s in specs)
-            else ashare_screener.DEFAULT_KLINE_DAYS
-        )
-
         with ThreadPoolExecutor(max_workers=params.workers) as executor:
             futures = [
                 executor.submit(
                     ashare_screener.fetch_kline_with_fallback,
                     item,
-                    kline_days,
+                    code_to_kline_days[str(item["code"])],
                     cancel_event,
                 )
                 for item in union_candidates
@@ -368,60 +368,112 @@ def _run_us_for_specs(
     prep_map: dict[str, dict[str, Any]] = {}
     union_yf_tickers: list[str] = []
     seen_yf: set[str] = set()
+    ticker_period: dict[str, str] = {}
     total_yf_requests = 0
 
-    for idx, spec in enumerate(specs, start=1):
-        if cancel_event.is_set():
-            raise livermore_sync.ScreeningCancelled("任务已取消")
-        assert spec.us_prepare is not None
-        prep = spec.us_prepare(
+    def _run_prepare(spec_obj: StrategySpec) -> dict[str, Any]:
+        assert spec_obj.us_prepare is not None
+        return spec_obj.us_prepare(
             params,
-            lambda msg: emit("扫描 TradingView 美股", 10.0 + 30.0 * idx / len(specs), idx, len(specs), 0, msg, None),
+            lambda msg: emit("扫描 TradingView 美股", 20.0, 0, len(specs), 0, msg, None),
             cancel_event,
         )
+
+    if len(specs) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(specs))) as executor:
+            fut_to_spec = {executor.submit(_run_prepare, spec): spec for spec in specs}
+            done_tv = 0
+            for fut in as_completed(fut_to_spec):
+                if cancel_event.is_set():
+                    for pending in fut_to_spec:
+                        pending.cancel()
+                    raise livermore_sync.ScreeningCancelled("任务已取消")
+                spec = fut_to_spec[fut]
+                prep = fut.result()
+                prep_map[spec.id] = prep
+                done_tv += 1
+                emit(
+                    "扫描 TradingView 美股",
+                    round(10.0 + 30.0 * done_tv / len(specs), 1),
+                    done_tv,
+                    len(specs),
+                    0,
+                    f"策略「{spec.short_name}」TradingView 命中 {prep.get('total_count', 0)}，拉取头部 {len(prep.get('raw_rows') or [])} 只。",
+                    None,
+                )
+    else:
+        spec = specs[0]
+        if cancel_event.is_set():
+            raise livermore_sync.ScreeningCancelled("任务已取消")
+        prep = _run_prepare(spec)
         prep_map[spec.id] = prep
+        emit(
+            "扫描 TradingView 美股",
+            40.0,
+            1,
+            1,
+            0,
+            f"策略「{spec.short_name}」TradingView 命中 {prep.get('total_count', 0)}，拉取头部 {len(prep.get('raw_rows') or [])} 只。",
+            None,
+        )
+
+    for spec in specs:
+        prep = prep_map[spec.id]
         tickers = prep.get("yf_tickers") or []
+        spec_period = getattr(spec, "us_yf_period", "18mo") or "18mo"
         total_yf_requests += len(tickers)
         for tk in tickers:
             if tk not in seen_yf:
                 seen_yf.add(tk)
                 union_yf_tickers.append(tk)
-
-        emit(
-            "扫描 TradingView 美股",
-            round(10.0 + 30.0 * idx / len(specs), 1),
-            idx,
-            len(specs),
-            0,
-            f"策略「{spec.short_name}」TradingView 命中 {prep.get('total_count', 0)}，拉取头部 {len(prep.get('raw_rows') or [])} 只。",
-            None,
-        )
+            prev_p = ticker_period.get(tk)
+            if prev_p is None or livermore_sync._period_rank(spec_period) > livermore_sync._period_rank(prev_p):
+                ticker_period[tk] = spec_period
 
     shared_ohlcv: dict[str, pd.DataFrame] | None = None
     needs_chart_yf = any(s.id in CHART_STRATEGIES for s in specs)
     if (params.use_yfinance or needs_chart_yf) and union_yf_tickers:
         if cancel_event.is_set():
             raise livermore_sync.ScreeningCancelled("任务已取消")
-        yf_period = "2y" if any(s.id == "weekly_breakout" for s in specs) else "18mo"
+        tickers_by_period: dict[str, list[str]] = {}
+        for tk in union_yf_tickers:
+            p = ticker_period.get(tk, "18mo")
+            tickers_by_period.setdefault(p, []).append(tk)
+
         saved_yf = max(0, total_yf_requests - len(union_yf_tickers))
         saved_note = f"（多策略去重节省 {saved_yf} 次下载）" if saved_yf > 0 else ""
+        period_desc = " / ".join(
+            f"{p}:{len(tks)}只"
+            for p, tks in sorted(
+                tickers_by_period.items(),
+                key=lambda kv: livermore_sync._period_rank(kv[0]),
+                reverse=True,
+            )
+        )
         emit(
             "yfinance 历史 K 线校验",
             55.0,
             0,
             len(union_yf_tickers),
             0,
-            f"正在统一拉取 {len(union_yf_tickers)} 只美股近 {yf_period} 复权日线{saved_note}...",
+            f"正在按需拉取 {len(union_yf_tickers)} 只美股复权日线（{period_desc}）{saved_note}...",
             None,
         )
-        shared_ohlcv = livermore_sync.fetch_yfinance_ohlcv_batch(
-            union_yf_tickers,
-            period=yf_period,
-            log_callback=lambda msg: emit(
-                "yfinance 历史 K 线校验", 60.0, 0, len(union_yf_tickers), 0, msg, None
-            ),
-            cancel_event=cancel_event,
-        )
+        shared_ohlcv = {}
+        for p, group_tickers in sorted(
+            tickers_by_period.items(),
+            key=lambda kv: livermore_sync._period_rank(kv[0]),
+            reverse=True,
+        ):
+            part = livermore_sync.fetch_yfinance_ohlcv_batch(
+                group_tickers,
+                period=p,
+                log_callback=lambda msg: emit(
+                    "yfinance 历史 K 线校验", 60.0, 0, len(union_yf_tickers), 0, msg, None
+                ),
+                cancel_event=cancel_event,
+            )
+            shared_ohlcv.update(part)
 
     run_outputs: list[dict[str, Any]] = []
     final_counts: dict[str, int] = {}

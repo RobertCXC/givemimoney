@@ -23,7 +23,7 @@ class AShareRunParams(BaseModel):
     include_gem: bool = Field(default=True, description="是否包含创业板")
     include_star: bool = Field(default=True, description="是否包含科创板")
     scan_limit: int = Field(default=800, ge=0, le=5000, description="最多拉取K线的候选数（0表示不限）")
-    workers: int = Field(default=8, ge=1, le=16, description="并发线程数")
+    workers: int = Field(default=12, ge=1, le=24, description="并发线程数")
     top: int = Field(default=0, ge=0, le=1000, description="仅保留前 N 只（0 表示全部）")
     use_proxy: bool = Field(default=False, description="是否使用系统代理")
     clean_chart_filter: bool = Field(

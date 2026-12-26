@@ -372,18 +372,18 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
 
               <label className="block">
                 <span className="text-[11px] font-medium text-ink-secondary">
-                  并发线程 (1~16)
+                  并发线程 (1~24)
                 </span>
                 <input
                   type="number"
                   min={1}
-                  max={16}
+                  max={24}
                   disabled={isRunning}
                   value={ashareParams.workers}
                   onChange={(e) =>
                     onAshareParamsChange({
                       ...ashareParams,
-                      workers: Math.min(16, Math.max(1, Number(e.target.value) || 8)),
+                      workers: Math.min(24, Math.max(1, Number(e.target.value) || 12)),
                     })
                   }
                   className="mt-1 h-8 w-full rounded-lg bg-surface border border-control px-2.5 text-xs font-mono text-ink tabular-nums focus:border-brand focus:outline-none"

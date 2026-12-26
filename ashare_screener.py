@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 
 class ScreeningCancelled(Exception):
@@ -74,10 +75,11 @@ DEFAULT_MIN_AVG_AMOUNT_YI = 1.0     # 近 20 日日均成交额下限（亿元�
 DEFAULT_MIN_PRICE = 5.0             # 最低收盘价（元）
 DEFAULT_ALIGN_DAYS = 7              # MA5/10/20/30/60 连续齐头向上最少交易日数
 DEFAULT_SCAN_LIMIT = 800            # 最多拉取历史K线的初筛候选数（0 表示不限制）
-DEFAULT_WORKERS = 8                 # 并发拉取K线线程数
+DEFAULT_WORKERS = 12                # 并发拉取K线线程数
 DEFAULT_KLINE_DAYS = 320            # 拉取最近 320 个交易日前复权日线（约 16 个月）
 WEEKLY_KLINE_DAYS = 420             # 周线大底突破拉取 420 个交易日（约 84 周）
 DEFAULT_OUTPUT_CSV = "ashare_candidates.csv"
+CST = ZoneInfo("Asia/Shanghai")
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -87,14 +89,20 @@ USER_AGENT = (
 _THREAD_LOCAL = threading.local()
 _USE_ENV_PROXY = False
 
-# 盘后/非交易时段按日有效的内存 K 线缓存: (tx_symbol, days) -> (date_str, df)
-_KLINE_CACHE: dict[tuple[str, int], tuple[str, pd.DataFrame]] = {}
+# 盘后/非交易时段按日有效的内存 K 线缓存: tx_symbol -> (date_str, cached_days, df)
+# 支持长周期缓存向下切片复用给短周期请求（如 420 日缓存可直接服务 320/260/12 日请求）
+_KLINE_CACHE: dict[str, tuple[str, int, pd.DataFrame]] = {}
 _KLINE_CACHE_LOCK = threading.Lock()
 
 
 def _is_ashare_market_closed(now: datetime | None = None) -> bool:
-    """判断当前是否为 A 股非交易时段（周末或盘前/盘后），用于决定是否读写日线缓存。"""
-    cur = now or datetime.now()
+    """判断当前是否为 A 股非交易时段（按北京时间判定周末或盘前/盘后），用于决定是否读写日线缓存。"""
+    if now is None:
+        cur = datetime.now(CST)
+    elif now.tzinfo is None:
+        cur = now.replace(tzinfo=CST)
+    else:
+        cur = now.astimezone(CST)
     if cur.weekday() >= 5:
         return True
     hm = cur.hour * 60 + cur.minute
@@ -102,25 +110,29 @@ def _is_ashare_market_closed(now: datetime | None = None) -> bool:
 
 
 def _get_cached_kline(tx_symbol: str, days: int) -> pd.DataFrame | None:
-    """读取当日非交易时段缓存的日线 DataFrame 副本；跨日自动失效清理。"""
-    now = datetime.now()
+    """读取当日非交易时段缓存的日线 DataFrame 副本；长周期缓存可切片复用给短周期；跨日自动清理。"""
+    now = datetime.now(CST)
     if not _is_ashare_market_closed(now):
         return None
     today_str = now.strftime("%Y-%m-%d")
     with _KLINE_CACHE_LOCK:
-        entry = _KLINE_CACHE.get((tx_symbol, days))
+        entry = _KLINE_CACHE.get(tx_symbol)
         if entry is None:
             return None
-        cached_date, cached_df = entry
+        cached_date, cached_days, cached_df = entry
         if cached_date != today_str:
             _KLINE_CACHE.clear()
             return None
-        return cached_df.copy()
+        if cached_days < days:
+            return None
+        if cached_days == days or len(cached_df) <= days:
+            return cached_df.copy()
+        return cached_df.tail(days).reset_index(drop=True).copy()
 
 
 def _set_cached_kline(tx_symbol: str, days: int, df: pd.DataFrame) -> None:
-    """在非交易时段写入当日日线缓存；跨日时先清空旧数据。"""
-    now = datetime.now()
+    """在非交易时段写入当日日线缓存（保留当日最长周期）；跨日时先清空旧数据。"""
+    now = datetime.now(CST)
     if not _is_ashare_market_closed(now) or df.empty:
         return
     today_str = now.strftime("%Y-%m-%d")
@@ -129,7 +141,12 @@ def _set_cached_kline(tx_symbol: str, days: int, df: pd.DataFrame) -> None:
             sample_date = next(iter(_KLINE_CACHE.values()))[0]
             if sample_date != today_str:
                 _KLINE_CACHE.clear()
-        _KLINE_CACHE[(tx_symbol, days)] = (today_str, df.copy())
+        existing = _KLINE_CACHE.get(tx_symbol)
+        if existing is not None and existing[0] == today_str:
+            _, prev_days, prev_df = existing
+            if prev_days > days and len(prev_df) >= len(df):
+                return
+        _KLINE_CACHE[tx_symbol] = (today_str, days, df.copy())
 
 
 def configure_network(use_proxy: bool) -> None:
@@ -214,48 +231,46 @@ def is_excluded_name(name: str) -> bool:
     return False
 
 
+def _fetch_tencent_rank_page(
+    offset: int,
+    page_size: int,
+    timeout: int,
+) -> list[dict[str, Any]]:
+    """拉取腾讯行情排行单页。"""
+    sess = _get_thread_session()
+    params = {
+        "_appver": "11.17.0",
+        "board_code": "aStock",
+        "sort_type": "turnover",
+        "direct": "down",
+        "offset": str(offset),
+        "count": str(page_size),
+    }
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            resp = sess.get(TENCENT_RANK_URL, params=params, timeout=timeout)
+            if resp.status_code == 200:
+                payload = resp.json()
+                if payload.get("code") == 0:
+                    return (payload.get("data") or {}).get("rank_list") or []
+        except Exception as exc:
+            last_err = exc
+        time.sleep(0.2 * (attempt + 1))
+    raise RuntimeError(f"腾讯行情排行接口不可用（offset={offset}）：{last_err}")
+
+
 def fetch_tencent_snapshot(
     min_day_amount_yuan: float,
     timeout: int = 10,
 ) -> list[dict[str, Any]]:
-    """主力初筛源：从腾讯财经排行接口按当日成交额降序分页拉取活跃 A 股，跌破门槛即早停。"""
-    session = _create_session(referer="https://gu.qq.com/")
+    """主力初筛源：从腾讯财经排行接口按当日成交额降序分页拉取活跃 A 股，支持波次并发与跌破门槛早停。"""
     rows: list[dict[str, Any]] = []
     seen_codes: set[str] = set()
     page_size = 200
     min_turnover_wan = min_day_amount_yuan / 1e4
 
-    for offset in range(0, 6000, page_size):
-        params = {
-            "_appver": "11.17.0",
-            "board_code": "aStock",
-            "sort_type": "turnover",
-            "direct": "down",
-            "offset": str(offset),
-            "count": str(page_size),
-        }
-
-        rank_list = None
-        last_err: Exception | None = None
-        for attempt in range(3):
-            try:
-                resp = session.get(TENCENT_RANK_URL, params=params, timeout=timeout)
-                if resp.status_code == 200:
-                    payload = resp.json()
-                    if payload.get("code") == 0:
-                        rank_list = (payload.get("data") or {}).get("rank_list") or []
-                        break
-            except Exception as exc:
-                last_err = exc
-            time.sleep(0.25 * (attempt + 1))
-
-        if rank_list is None:
-            if offset == 0:
-                raise RuntimeError(f"腾讯行情排行接口不可用：{last_err}")
-            break
-        if not rank_list:
-            break
-
+    def _append_page(rank_list: list[dict[str, Any]]) -> bool:
         for item in rank_list:
             raw_code = str(item.get("code") or "").strip().lower()
             if len(raw_code) != 8 or not raw_code.startswith(("sh", "sz")):
@@ -298,12 +313,39 @@ def fetch_tencent_snapshot(
                 }
             )
 
-        last_turnover_wan = _to_float(rank_list[-1].get("turnover"))
-        if last_turnover_wan is not None and last_turnover_wan < min_turnover_wan:
-            break
-        if len(rank_list) < page_size:
-            break
-        time.sleep(0.05)
+        if not rank_list or len(rank_list) < page_size:
+            return True
+        if min_turnover_wan > 0:
+            last_turnover_wan = _to_float(rank_list[-1].get("turnover"))
+            if last_turnover_wan is not None and last_turnover_wan < min_turnover_wan:
+                return True
+        return False
+
+    first_page = _fetch_tencent_rank_page(0, page_size, timeout)
+    if not first_page or _append_page(first_page):
+        return rows
+
+    wave_size = 6 if min_turnover_wan <= 0 else 4
+    offsets = list(range(page_size, 6000, page_size))
+    with ThreadPoolExecutor(max_workers=wave_size) as executor:
+        for i in range(0, len(offsets), wave_size):
+            batch_offsets = offsets[i : i + wave_size]
+            fut_map = {
+                off: executor.submit(_fetch_tencent_rank_page, off, page_size, timeout)
+                for off in batch_offsets
+            }
+            should_stop = False
+            for off in batch_offsets:
+                try:
+                    page_data = fut_map[off].result()
+                except Exception:
+                    should_stop = True
+                    break
+                if not page_data or _append_page(page_data):
+                    should_stop = True
+                    break
+            if should_stop:
+                break
 
     return rows
 
@@ -607,13 +649,13 @@ def prefilter_snapshot(
 
         # 温和风控：剔除明显下杀，或无量一字涨停（振幅==0 或 最高==最低 且 涨幅>=9.5%，买不进去）
         if strategy == "n_pullback":
-            crash_limit = -5.5
-        elif strategy in ("vcp", "ep_htf"):
+            crash_limit = -3.0
+        elif strategy == "vcp":
             crash_limit = -4.5
-        elif strategy == "weekly_breakout":
+        elif strategy in ("ep_htf", "weekly_breakout"):
             crash_limit = -3.5
         elif strategy == "pocket_pivot":
-            crash_limit = 0.2
+            crash_limit = 1.0
         elif strategy == "stage2":
             crash_limit = -3.0
         else:
@@ -641,7 +683,8 @@ def prefilter_snapshot(
                 continue
         elif strategy == "livermore":
             vr = row.get("vol_ratio")
-            if vr is not None and vr < 1.5:
+            perf60 = row.get("perf_60d")
+            if (vr is not None and vr < 1.5) or (perf60 is not None and perf60 < -15.0):
                 stats["drop_momentum"] += 1
                 continue
         elif strategy == "vcp":
@@ -655,7 +698,14 @@ def prefilter_snapshot(
                 continue
         elif strategy == "pocket_pivot":
             vr = row.get("vol_ratio")
-            if chg_f > 13.0 or (vr is not None and vr < 0.75):
+            perf60 = row.get("perf_60d")
+            perf52w = row.get("perf_52w")
+            if (
+                chg_f > 12.0
+                or (vr is not None and vr < 0.75)
+                or (perf60 is not None and perf60 < -20.0)
+                or (perf52w is not None and perf52w < -25.0)
+            ):
                 stats["drop_momentum"] += 1
                 continue
         elif strategy == "n_pullback":
@@ -665,7 +715,12 @@ def prefilter_snapshot(
                 continue
         elif strategy == "ep_htf":
             perf60 = row.get("perf_60d")
-            if chg_f < 4.0 and perf60 is not None and perf60 < 5.0:
+            vr = row.get("vol_ratio")
+            # 非当日跳空大阳(>=6.5%)时，只能走 Phase B HTF 路径，要求近 60 日已有明显强势涨幅
+            if chg_f < 6.5 and perf60 is not None and perf60 < 5.0:
+                stats["drop_momentum"] += 1
+                continue
+            if chg_f >= 6.5 and vr is not None and vr < 1.2:
                 stats["drop_momentum"] += 1
                 continue
         elif strategy == "weekly_breakout":
@@ -729,16 +784,16 @@ def prefilter_snapshot(
 def fetch_kline_tencent(
     tx_symbol: str,
     days: int = DEFAULT_KLINE_DAYS,
-    timeout: int = 8,
+    timeout: int = 5,
 ) -> pd.DataFrame | None:
     """主力历史源：从腾讯 proxy.finance.qq.com 获取前复权日线（qfqday）。"""
     sess = _get_thread_session()
     params = {"param": f"{tx_symbol},day,,,{days},qfq", "type": "rtjson"}
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             resp = sess.get(TENCENT_KLINE_URL, params=params, timeout=timeout)
             if resp.status_code != 200:
-                time.sleep(0.3 * (attempt + 1))
+                time.sleep(0.15 * (attempt + 1))
                 continue
             body = resp.json()
             if body.get("code") != 0:
@@ -776,7 +831,7 @@ def fetch_kline_tencent(
             )
             return df
         except Exception:
-            time.sleep(0.3 * (attempt + 1))
+            time.sleep(0.15 * (attempt + 1))
     return None
 
 
@@ -1550,8 +1605,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.align_days < 1:
         parser.error("--align-days 必须 >= 1")
-    if args.workers < 1 or args.workers > 16:
-        parser.error("--workers 必须在 1~16 之间")
+    if args.workers < 1 or args.workers > 24:
+        parser.error("--workers 必须在 1~24 之间")
     if args.scan_limit < 0 or args.top < 0:
         parser.error("--scan-limit 和 --top 必须 >= 0")
     return args

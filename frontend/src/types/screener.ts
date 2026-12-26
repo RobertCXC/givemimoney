@@ -402,7 +402,7 @@ export const DEFAULT_ASHARE_PARAMS: AShareRunParams = {
   include_gem: true,
   include_star: true,
   scan_limit: 800,
-  workers: 8,
+  workers: 12,
   top: 0,
   use_proxy: false,
   clean_chart_filter: true,

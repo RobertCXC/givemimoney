@@ -224,3 +224,66 @@ def test_core_theme_noise_filtering():
     assert wednesday_service._is_noise_theme("磁性材料") is False
 
 
+def test_wednesday_two_phase_pruning_skips_low_turnover(monkeypatch):
+    """Verify two-phase pruning skips tail stocks whose Wed turnover <= 98% of sample Mon Top1000 floor."""
+    # Build 1700 valid stocks:
+    # - Top 1400 by Wednesday amount_yuan (20e8 down to 6.01e8):
+    #   each has mon_amount = 10e8 (for first 1000) or 3e8 (for next 400), so mon_floor = 10e8.
+    #   Index 0 qualifies for overlap_pool (mon=10e8, tue=12e8, wed=20e8).
+    # - Remaining 300:
+    #   5 stocks have wed_amount = 9.9e8 (> 10e8 * 0.98) -> not pruned, fetched in phase 2 (Wait: phase1 top 1400 must have >= 9.9e8 if sorted desc!)
+    # So give phase1 top 1400 wed_amount from 20e8 down to 9.85e8 (and mon_amount = 10e8 for first 1000, 3e8 for 1000..1399),
+    # then rest[0:5] have wed_amount = 9.82e8 (> 9.8e8 cutoff -> fetched in phase 2),
+    # and rest[5:300] have wed_amount = 2e8 (<= 9.8e8 cutoff -> pruned!).
+    raw_rows = []
+    kline_map = {"sh000001": _make_kline_df(1e11, 1e11, 1e11)}
+    for i in range(1700):
+        code = f"{600000 + i:06d}"
+        tx_sym = f"sh{code}"
+        if i < 1400:
+            wed_amt = 20e8 - i * ((20e8 - 9.85e8) / 1399.0)
+            mon_amt = 10e8 if i < 1000 else 3e8
+            tue_amt = mon_amt * 1.2 if i == 0 else mon_amt * 0.8
+        elif i < 1405:
+            wed_amt = 9.82e8
+            mon_amt = 3e8
+            tue_amt = 2e8
+        else:
+            wed_amt = 2e8
+            mon_amt = 50e8  # Even if Mon was huge, Wed=2e8 can never satisfy wed > mon >= 10e8
+            tue_amt = 60e8
+
+        raw_rows.append(
+            {
+                "code": code,
+                "tx_symbol": tx_sym,
+                "em_secid": f"1.{code}",
+                "name": f"测试{code}",
+                "board": "沪主板",
+                "state": "",
+                "amount_yuan": wed_amt,
+                "mcap_yuan": 1e10,
+            }
+        )
+        kline_map[tx_sym] = _make_kline_df(mon_amt, tue_amt, wed_amt)
+
+    fetched_codes: list[str] = []
+
+    def _fake_kline(item, days=20, cancel_event=None):
+        fetched_codes.append(item["code"])
+        assert days == 12  # current week optimization
+        return item, kline_map.get(item["tx_symbol"]), "tx"
+
+    monkeypatch.setattr("ashare_screener.fetch_tencent_snapshot", lambda min_day_amount_yuan=0.0: raw_rows)
+    monkeypatch.setattr("ashare_screener.fetch_kline_tencent", lambda sym, days=40: kline_map.get(sym))
+    monkeypatch.setattr("ashare_screener.fetch_kline_with_fallback", _fake_kline)
+
+    res = wednesday_service.execute_wednesday_screening(use_proxy=False, workers=4)
+    assert res["stats"]["universe_count"] == 1700
+    assert res["stats"]["pruned_count"] == 295
+    assert res["stats"]["kline_fetched"] == 1405
+    assert len(fetched_codes) == 1405
+    assert [r["code"] for r in res["overlap_pool"]] == ["600000"]
+
+
+

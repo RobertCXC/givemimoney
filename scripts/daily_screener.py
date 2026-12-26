@@ -681,6 +681,13 @@ def export_kline_snapshots(
     kline_dir = data_dir / norm_market / "kline"
     kline_dir.mkdir(parents=True, exist_ok=True)
     updated_date = _batch_effective_date(batch)
+    batch_strategies = set(batch.get("strategies") or [])
+    row_by_sym: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        raw_sym = str(row.get("code") or row.get("symbol") or "").strip()
+        norm_sym = normalize_history_symbol(raw_sym, norm_market)
+        if norm_sym and norm_sym not in row_by_sym:
+            row_by_sym[norm_sym] = row
     exported = 0
     failed = 0
 
@@ -695,12 +702,18 @@ def export_kline_snapshots(
                 "tx_symbol": f"{mkt_prefix}{padded}",
                 "em_secid": f"{mkt_flag}.{padded}",
             }
-            _, df, src = ashare_screener.fetch_kline_with_fallback(
-                item, days=ashare_screener.WEEKLY_KLINE_DAYS
-            )
+            row_meta = row_by_sym.get(padded) or {}
+            row_strats = set(row_meta.get("matched_strategies") or [])
+            if not batch_strategies or "weekly_breakout" in row_strats or (
+                not row_strats and "weekly_breakout" in batch_strategies
+            ):
+                req_days = ashare_screener.WEEKLY_KLINE_DAYS
+            else:
+                req_days = 280
+            _, df, src = ashare_screener.fetch_kline_with_fallback(item, days=req_days)
             return padded, df, src
 
-        with ThreadPoolExecutor(max_workers=max(1, min(12, workers))) as executor:
+        with ThreadPoolExecutor(max_workers=max(1, min(16, workers))) as executor:
             futures = [executor.submit(_fetch_one, sym) for sym in symbols]
             for fut in as_completed(futures):
                 try:
@@ -728,13 +741,29 @@ def export_kline_snapshots(
                 )
                 exported += 1
     else:
-        yf_tickers = [sym.replace(".", "-") for sym in symbols]
         sym_by_yf = {sym.replace(".", "-"): sym for sym in symbols}
+        tickers_2y: list[str] = []
+        tickers_18m: list[str] = []
+        for yf_sym, norm_sym in sym_by_yf.items():
+            row_meta = row_by_sym.get(norm_sym) or {}
+            row_strats = set(row_meta.get("matched_strategies") or [])
+            if not batch_strategies or "weekly_breakout" in row_strats or (
+                not row_strats and "weekly_breakout" in batch_strategies
+            ):
+                tickers_2y.append(yf_sym)
+            else:
+                tickers_18m.append(yf_sym)
+
+        ohlcv_map: dict[str, pd.DataFrame] = {}
         try:
-            ohlcv_map = livermore_sync.fetch_yfinance_ohlcv_batch(
-                yf_tickers,
-                period="2y",
-            )
+            if tickers_2y:
+                ohlcv_map.update(
+                    livermore_sync.fetch_yfinance_ohlcv_batch(tickers_2y, period="2y")
+                )
+            if tickers_18m:
+                ohlcv_map.update(
+                    livermore_sync.fetch_yfinance_ohlcv_batch(tickers_18m, period="18mo")
+                )
         except Exception as exc:
             print(f"[警告] 导出美股 K 线快照失败：{exc}", file=sys.stderr)
             return {"requested": len(symbols), "exported": 0, "failed": len(symbols)}
@@ -910,8 +939,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--workers",
         type=int,
-        default=8,
-        help="Concurrent K-line worker threads for A-share (default: 8).",
+        default=12,
+        help="Concurrent K-line worker threads for A-share (default: 12).",
     )
     parser.add_argument(
         "--scan-limit",
@@ -1002,7 +1031,7 @@ def main(argv: list[str] | None = None) -> int:
         if market == "ashare":
             params_as = AShareRunParams(
                 strategy=strategy_ids[0],
-                workers=max(1, min(16, int(args.workers))),
+                workers=max(1, min(24, int(args.workers))),
                 scan_limit=max(0, int(args.scan_limit)),
                 top=0 if args.top is None else max(0, int(args.top)),
                 use_proxy=bool(args.use_proxy),

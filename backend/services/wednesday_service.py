@@ -206,10 +206,10 @@ def _fetch_full_ashare_universe(
     return universe, source
 
 
-def _resolve_week_trading_days(
+def _resolve_week_context(
     week_monday: str | None = None,
-) -> tuple[str, str, str, list[dict[str, Any]]]:
-    """Resolve (mon_date, tue_date, wed_date, available_weeks) from SSE Composite Index trading calendar."""
+) -> tuple[str, str, str, list[dict[str, Any]], str]:
+    """Resolve (mon_date, tue_date, wed_date, available_weeks, latest_market_date) from SSE Composite Index."""
     idx_df = ashare_screener.fetch_kline_tencent("sh000001", days=40)
     if idx_df is None or idx_df.empty:
         idx_df = ashare_screener.fetch_kline_eastmoney("1.000001", days=40)
@@ -217,6 +217,7 @@ def _resolve_week_trading_days(
         raise RuntimeError("无法获取上证指数交易日历，请检查网络连接。")
 
     dates = sorted({str(d)[:10] for d in idx_df["date"].tolist() if d})
+    latest_market_date = dates[-1] if dates else ""
     weeks_map: dict[tuple[int, int], list[str]] = {}
     for d_str in dates:
         try:
@@ -251,7 +252,15 @@ def _resolve_week_trading_days(
             raise ValueError(f"未找到基准日为 {week_monday} 的完整周（需包含周三数据）。")
         target = matched
 
-    return target["mon_date"], target["tue_date"], target["wed_date"], available_weeks
+    return target["mon_date"], target["tue_date"], target["wed_date"], available_weeks, latest_market_date
+
+
+def _resolve_week_trading_days(
+    week_monday: str | None = None,
+) -> tuple[str, str, str, list[dict[str, Any]]]:
+    """Resolve (mon_date, tue_date, wed_date, available_weeks) from SSE Composite Index trading calendar."""
+    mon_date, tue_date, wed_date, available_weeks, _ = _resolve_week_context(week_monday=week_monday)
+    return mon_date, tue_date, wed_date, available_weeks
 
 
 def _extract_day_metrics(kdf: pd.DataFrame, target_date: str) -> dict[str, Any] | None:
@@ -359,7 +368,9 @@ def execute_wednesday_screening(
             emit(stage, progress, done, total, kept, log)
 
     _emit("解析交易周日历", 3.0, 0, 0, 0, "正在获取上证指数交易日历，定位周一/周二/周三基准日...")
-    mon_date, tue_date, wed_date, available_weeks = _resolve_week_trading_days(week_monday=week_monday)
+    mon_date, tue_date, wed_date, available_weeks, latest_market_date = _resolve_week_context(
+        week_monday=week_monday
+    )
 
     _emit(
         "拉取全 A 股快照",
@@ -378,69 +389,125 @@ def execute_wednesday_screening(
         raise ashare_screener.ScreeningCancelled("任务已取消")
 
     total_universe = len(universe)
-    _emit(
-        "并发拉取周内日线",
-        15.0,
-        0,
-        total_universe,
-        0,
-        f"全 A 股有效池共 {total_universe} 只（数据源：{snapshot_source}），开始并发拉取近 20 日 K 线（线程={workers}）...",
+    is_current_wednesday = bool(latest_market_date and wed_date == latest_market_date)
+    kline_days = 12 if is_current_wednesday else 20
+    has_snap_amounts = sum(1 for r in universe if (r.get("amount_yuan") or 0) > 0) >= max(
+        1, int(total_universe * 0.5)
     )
+    can_two_phase_prune = is_current_wednesday and has_snap_amounts and total_universe > 1500
 
     extracted: list[tuple[dict[str, Any], dict[str, float], dict[str, float] | None, dict[str, float] | None]] = []
     done_count = 0
     kline_ok = 0
     kline_fail = 0
+    pruned_count = 0
 
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [
-            executor.submit(
-                ashare_screener.fetch_kline_with_fallback,
-                item,
-                20,
-                cancel_event,
-            )
-            for item in universe
-        ]
-        for fut in as_completed(futures):
-            if cancel_event is not None and cancel_event.is_set():
-                for pending in futures:
-                    pending.cancel()
-                raise ashare_screener.ScreeningCancelled("任务已取消")
-
-            done_count += 1
-            item, kdf, source = fut.result()
-            if source == "cancelled":
-                raise ashare_screener.ScreeningCancelled("任务已取消")
-
-            if source in ("tx", "em", "cache") and kdf is not None and not kdf.empty:
-                kline_ok += 1
-                mon_m = _extract_day_metrics(kdf, mon_date)
-                if mon_m is not None and mon_m["amount"] > 0:
-                    tue_m = _extract_day_metrics(kdf, tue_date)
-                    wed_m = _extract_day_metrics(kdf, wed_date)
-                    extracted.append((item, mon_m, tue_m, wed_m))
-            else:
-                kline_fail += 1
-
-            if done_count % 50 == 0 or done_count == total_universe:
-                pct = 15.0 + 78.0 * (done_count / max(1, total_universe))
-                _emit(
-                    "并发拉取周内日线",
-                    round(pct, 1),
-                    done_count,
-                    total_universe,
-                    len(extracted),
-                    f"日线进度 {done_count}/{total_universe}（成功 {kline_ok}，含周一有效成交额 {len(extracted)}）"
-                    if done_count % 250 == 0 or done_count == total_universe
-                    else None,
+    def _fetch_batch(batch_items: list[dict[str, Any]], total_target: int, base_done: int) -> int:
+        nonlocal kline_ok, kline_fail
+        local_done = 0
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [
+                executor.submit(
+                    ashare_screener.fetch_kline_with_fallback,
+                    item,
+                    kline_days,
+                    cancel_event,
                 )
+                for item in batch_items
+            ]
+            for fut in as_completed(futures):
+                if cancel_event is not None and cancel_event.is_set():
+                    for pending in futures:
+                        pending.cancel()
+                    raise ashare_screener.ScreeningCancelled("任务已取消")
+
+                local_done += 1
+                cur_done = base_done + local_done
+                item, kdf, source = fut.result()
+                if source == "cancelled":
+                    raise ashare_screener.ScreeningCancelled("任务已取消")
+
+                if source in ("tx", "em", "cache") and kdf is not None and not kdf.empty:
+                    kline_ok += 1
+                    mon_m = _extract_day_metrics(kdf, mon_date)
+                    if mon_m is not None and mon_m["amount"] > 0:
+                        tue_m = _extract_day_metrics(kdf, tue_date)
+                        wed_m = _extract_day_metrics(kdf, wed_date)
+                        extracted.append((item, mon_m, tue_m, wed_m))
+                else:
+                    kline_fail += 1
+
+                if cur_done % 50 == 0 or local_done == len(batch_items):
+                    pct = 15.0 + 78.0 * (cur_done / max(1, total_target))
+                    _emit(
+                        "并发拉取周内日线",
+                        round(pct, 1),
+                        cur_done,
+                        total_target,
+                        len(extracted),
+                        f"日线进度 {cur_done}/{total_target}（成功 {kline_ok}，含周一有效成交额 {len(extracted)}）"
+                        if (cur_done % 250 == 0 or local_done == len(batch_items))
+                        else None,
+                    )
+        return local_done
+
+    if can_two_phase_prune:
+        sorted_universe = sorted(
+            universe,
+            key=lambda r: float(r.get("amount_yuan") or 0.0),
+            reverse=True,
+        )
+        phase1_size = 1400
+        phase1 = sorted_universe[:phase1_size]
+        rest = sorted_universe[phase1_size:]
+
+        _emit(
+            "并发拉取周内日线",
+            15.0,
+            0,
+            total_universe,
+            0,
+            f"全 A 股有效池共 {total_universe} 只（数据源：{snapshot_source}），当周模式启用成交额两段剪枝：先拉取周三成交额前 {len(phase1)} 只（近 {kline_days} 日，线程={workers}）...",
+        )
+        done_count += _fetch_batch(phase1, total_universe, done_count)
+
+        if len(extracted) >= 1000:
+            mon_amounts = sorted((e[1]["amount"] for e in extracted), reverse=True)
+            mon_floor = mon_amounts[999]
+            prune_cutoff = mon_floor * 0.98
+            phase2 = [
+                item for item in rest if float(item.get("amount_yuan") or 0.0) > prune_cutoff
+            ]
+            pruned_count = len(rest) - len(phase2)
+            _emit(
+                "并发拉取周内日线",
+                round(15.0 + 78.0 * (done_count / max(1, total_universe)), 1),
+                done_count,
+                len(phase1) + len(phase2),
+                len(extracted),
+                f"剪枝生效：周一 Top1000 样本下限 {mon_floor / 1e8:.2f} 亿，跳过 {pruned_count} 只低成交额标的，仅补拉 {len(phase2)} 只...",
+            )
+        else:
+            phase2 = rest
+
+        if phase2:
+            done_count += _fetch_batch(phase2, len(phase1) + len(phase2), done_count)
+    else:
+        _emit(
+            "并发拉取周内日线",
+            15.0,
+            0,
+            total_universe,
+            0,
+            f"全 A 股有效池共 {total_universe} 只（数据源：{snapshot_source}），开始并发拉取近 {kline_days} 日 K 线（线程={workers}）...",
+        )
+        done_count += _fetch_batch(universe, total_universe, done_count)
 
     _emit(
         "筛选周一池与最终结果",
         95.0,
-        total_universe,
-        total_universe,
+        done_count,
+        max(1, done_count),
         0,
         "正在按周一成交金额排序取 Top 1000，筛选周一最高价 > 上一交易日最高价，并匹配周二/周三放量结果...",
     )
@@ -517,7 +584,7 @@ def execute_wednesday_screening(
         total_universe,
         total_universe,
         len(overlap_pool),
-        f"周三见筛选完成：周一 Top {len(top1000)} → 周一池 {monday_pool_count} 只 → 最终入选 {len(overlap_pool)} 只（耗时 {duration}s）。",
+        f"周三见筛选完成：周一 Top {len(top1000)} → 周一池 {monday_pool_count} 只 → 最终入选 {len(overlap_pool)} 只（剪枝跳过 {pruned_count} 只，耗时 {duration}s）。",
     )
 
     return {
@@ -530,6 +597,8 @@ def execute_wednesday_screening(
         "duration_sec": duration,
         "stats": {
             "universe_count": total_universe,
+            "kline_fetched": done_count,
+            "pruned_count": pruned_count,
             "kline_ok": kline_ok,
             "kline_fail": kline_fail,
             "monday_top_count": len(top1000),

@@ -636,7 +636,7 @@ def _stage2_us_prepare(
         cancel_event=cancel_event,
     )
     pre_list = pre_df.to_dict(orient="records") if not pre_df.empty else []
-    pool_limit = max((effective_top or livermore_sync.DEFAULT_STAGE2_TOP_N) * 8, 250)
+    pool_limit = max(effective_top * 5, 140) if effective_top else 250
     yf_candidates = pre_list[:pool_limit] if params.use_yfinance else []
     yf_tickers = [str(c["symbol"]).replace(".", "-") for c in yf_candidates]
     return {
@@ -779,15 +779,30 @@ def _make_chart_us_prepare(strategy_id: str) -> USPrepareFn:
                 continue
 
             if strategy_id == "vcp":
+                sma50_f = livermore_sync._to_float(row.get("SMA50"))
+                sma150_f = livermore_sync._to_float(row.get("SMA150"))
+                sma200_f = livermore_sync._to_float(row.get("SMA200"))
                 if hi52_f and lo52_f and (close_f < lo52_f * 1.22 or close_f < hi52_f * 0.76):
                     stats["drop_pre_filter"] += 1
                     continue
+                if (
+                    sma50_f is not None
+                    and sma150_f is not None
+                    and sma200_f is not None
+                    and not (close_f >= sma50_f * 0.985 and sma50_f > sma150_f > sma200_f)
+                ):
+                    stats["drop_pre_filter"] += 1
+                    continue
             elif strategy_id == "pocket_pivot":
-                if change_f < 0.8 or change_f > 16.0:
+                if change_f < 1.0 or change_f > 15.0:
                     stats["drop_pre_filter"] += 1
                     continue
             elif strategy_id == "n_pullback":
-                if change_f < -5.5 or change_f > 9.0:
+                if change_f < -3.0 or change_f > 9.0:
+                    stats["drop_pre_filter"] += 1
+                    continue
+            elif strategy_id == "ep_htf":
+                if change_f < -3.5:
                     stats["drop_pre_filter"] += 1
                     continue
             elif strategy_id == "weekly_breakout":
@@ -808,7 +823,7 @@ def _make_chart_us_prepare(strategy_id: str) -> USPrepareFn:
             )
 
         effective_top = params.top if params.top > 0 else None
-        pool_limit = max((effective_top or livermore_sync.DEFAULT_STAGE2_TOP_N) * 8, 220)
+        pool_limit = max(effective_top * 5, 120) if effective_top else 220
         pool = pre_filtered[:pool_limit]
         yf_tickers = [c["symbol"].replace(".", "-") for c in pool]
         return {
@@ -957,6 +972,8 @@ register_strategy(
         has_rs_metrics=True,
         uses_align_days=True,
         uses_yfinance=True,
+        ashare_kline_days=280,
+        us_yf_period="18mo",
         order=10,
         ashare_prefilter=_make_ashare_prefilter("stage2"),
         ashare_evaluate=_stage2_ashare_evaluate,
@@ -978,6 +995,7 @@ register_strategy(
         has_rs_metrics=False,
         uses_align_days=False,
         uses_yfinance=False,
+        ashare_kline_days=260,
         order=20,
         ashare_prefilter=_make_ashare_prefilter("livermore"),
         ashare_evaluate=_livermore_ashare_evaluate,
@@ -1000,6 +1018,8 @@ if evaluate_chart_strategy is not None and hasattr(ashare_screener, "evaluate_ch
             has_rs_metrics=True,
             uses_align_days=False,
             uses_yfinance=True,
+            ashare_kline_days=280,
+            us_yf_period="18mo",
             order=30,
             ashare_prefilter=_make_ashare_prefilter("vcp"),
             ashare_evaluate=_make_chart_ashare_evaluate("vcp"),
@@ -1020,6 +1040,8 @@ if evaluate_chart_strategy is not None and hasattr(ashare_screener, "evaluate_ch
             has_rs_metrics=True,
             uses_align_days=False,
             uses_yfinance=True,
+            ashare_kline_days=280,
+            us_yf_period="18mo",
             order=40,
             ashare_prefilter=_make_ashare_prefilter("pocket_pivot"),
             ashare_evaluate=_make_chart_ashare_evaluate("pocket_pivot"),
@@ -1040,6 +1062,8 @@ if evaluate_chart_strategy is not None and hasattr(ashare_screener, "evaluate_ch
             has_rs_metrics=True,
             uses_align_days=False,
             uses_yfinance=True,
+            ashare_kline_days=260,
+            us_yf_period="18mo",
             order=50,
             ashare_prefilter=_make_ashare_prefilter("n_pullback"),
             ashare_evaluate=_make_chart_ashare_evaluate("n_pullback"),
@@ -1064,6 +1088,8 @@ if evaluate_chart_strategy is not None and hasattr(ashare_screener, "evaluate_ch
             has_rs_metrics=True,
             uses_align_days=False,
             uses_yfinance=True,
+            ashare_kline_days=260,
+            us_yf_period="18mo",
             order=60,
             ashare_prefilter=_make_ashare_prefilter("ep_htf"),
             ashare_evaluate=_make_chart_ashare_evaluate("ep_htf"),

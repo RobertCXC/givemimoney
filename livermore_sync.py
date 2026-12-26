@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
 import threading
@@ -172,7 +173,7 @@ def build_tradingview_payload(strategy: str, limit: int) -> dict[str, Any]:
             {"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
             {"left": "close", "operation": "greater", "right": "SMA50"},
             {"left": "close", "operation": "greater", "right": "SMA200"},
-            {"left": "change", "operation": "greater", "right": 0.5},
+            {"left": "change", "operation": "in_range", "right": [1.0, 15.0]},
             {"left": "relative_volume_10d_calc", "operation": "greater", "right": 0.8},
         ]
         sort_by = "relative_volume_10d_calc"
@@ -183,6 +184,7 @@ def build_tradingview_payload(strategy: str, limit: int) -> dict[str, Any]:
             {"left": "close", "operation": "greater", "right": "SMA50"},
             {"left": "SMA50", "operation": "greater", "right": "SMA200"},
             {"left": "Perf.1M", "operation": "greater", "right": 2},
+            {"left": "change", "operation": "in_range", "right": [-3.0, 9.0]},
         ]
         sort_by = "Perf.1M"
     elif strategy == "ep_htf_fresh":
@@ -200,6 +202,7 @@ def build_tradingview_payload(strategy: str, limit: int) -> dict[str, Any]:
             {"left": "market_cap_basic", "operation": "greater", "right": 1_000_000_000},
             {"left": "close", "operation": "greater", "right": "SMA50"},
             {"left": "Perf.1M", "operation": "greater", "right": 8},
+            {"left": "change", "operation": "greater", "right": -3.5},
         ]
         sort_by = "Perf.1M"
     elif strategy == "weekly_breakout":
@@ -288,15 +291,14 @@ def fetch_tradingview_candidates(
 ) -> tuple[list[dict[str, Any]], int]:
     """请求 TradingView 扫描接口并返回原始候选列表与总命中数。"""
     if strategy == "ep_htf":
-        # 合并“当日放量跳空新鲜 EP”与“近 1 月强势旗形池”，去重覆盖两阶段
-        fresh_rows, fresh_total = _post_tradingview_scan(
-            build_tradingview_payload("ep_htf_fresh", limit=min(120, limit or 120)),
-            timeout=timeout,
-        )
-        htf_rows, htf_total = _post_tradingview_scan(
-            build_tradingview_payload("ep_htf", limit=min(200, limit or 200)),
-            timeout=timeout,
-        )
+        # 并发合并“当日放量跳空新鲜 EP”与“近 1 月强势旗形池”，去重覆盖两阶段
+        p_fresh = build_tradingview_payload("ep_htf_fresh", limit=min(120, limit or 120))
+        p_htf = build_tradingview_payload("ep_htf", limit=min(200, limit or 200))
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            fut_fresh = executor.submit(_post_tradingview_scan, p_fresh, timeout)
+            fut_htf = executor.submit(_post_tradingview_scan, p_htf, timeout)
+            fresh_rows, fresh_total = fut_fresh.result()
+            htf_rows, htf_total = fut_htf.result()
         seen: set[str] = set()
         merged: list[dict[str, Any]] = []
         for row in (*fresh_rows, *htf_rows):
@@ -468,13 +470,27 @@ def _count_sustained_ma_alignment(close_s: pd.Series) -> tuple[int, float | None
     return streak, dist_ma5_pct
 
 
+_YF_PERIOD_BARS: dict[str, int] = {
+    "6mo": 135,
+    "1y": 260,
+    "15mo": 330,
+    "18mo": 395,
+    "2y": 520,
+    "5y": 1300,
+}
+
+
+def _period_rank(period: str) -> int:
+    return _YF_PERIOD_BARS.get(period, 395)
+
+
 def fetch_yfinance_ohlcv_batch(
     yf_tickers: list[str],
     period: str = "18mo",
     log_callback: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """批量拉取美股复权日线 OHLCV，带 30 分钟内存缓存以加速多策略连续切换。"""
+    """批量拉取美股复权日线 OHLCV，带 30 分钟内存缓存（支持长周期切片向下复用）与大列表分批下载。"""
     def _log(msg: str) -> None:
         if log_callback is not None:
             log_callback(msg)
@@ -492,38 +508,59 @@ def fetch_yfinance_ohlcv_batch(
         raise ScreeningCancelled("任务已取消")
 
     now = time.time()
+    req_rank = _period_rank(period)
     result: dict[str, pd.DataFrame] = {}
     missing: list[str] = []
 
     with _YF_CACHE_LOCK:
         for sym in dict.fromkeys(yf_tickers):
-            cached = _YF_OHLCV_CACHE.get((sym, period))
-            if cached is not None and (now - cached[0]) < YF_CACHE_TTL_SECONDS:
-                result[sym] = cached[1].copy()
+            # 优先匹配精确 period，再向下复用更长周期的缓存
+            matched_df: pd.DataFrame | None = None
+            cached_exact = _YF_OHLCV_CACHE.get((sym, period))
+            if cached_exact is not None and (now - cached_exact[0]) < YF_CACHE_TTL_SECONDS:
+                matched_df = cached_exact[1].copy()
+            else:
+                for (c_sym, c_period), (ts, c_df) in _YF_OHLCV_CACHE.items():
+                    if c_sym == sym and (now - ts) < YF_CACHE_TTL_SECONDS and _period_rank(c_period) >= req_rank:
+                        matched_df = (
+                            c_df.tail(req_rank).reset_index(drop=True).copy()
+                            if len(c_df) > req_rank
+                            else c_df.copy()
+                        )
+                        break
+            if matched_df is not None:
+                result[sym] = matched_df
             else:
                 missing.append(sym)
 
     if missing:
         cache_note = f"（已命中缓存 {len(result)} 只）" if result else ""
         _log(f"[yfinance 拉取] 正在批量下载 {len(missing)} 只美股近 {period} 复权日线{cache_note}...")
-        try:
-            hist = yf.download(
-                missing,
-                period=period,
-                progress=False,
-                auto_adjust=True,
-                threads=True,
-            )
-        except Exception as exc:
-            raise RuntimeError(f"yfinance 拉取历史日线失败：{exc}") from exc
+        chunk_size = 100 if len(missing) > 120 else len(missing)
+        for i in range(0, len(missing), chunk_size):
+            if cancel_event is not None and cancel_event.is_set():
+                raise ScreeningCancelled("任务已取消")
+            chunk = missing[i : i + chunk_size]
+            try:
+                hist = yf.download(
+                    chunk,
+                    period=period,
+                    progress=False,
+                    auto_adjust=True,
+                    threads=True,
+                )
+            except Exception as exc:
+                raise RuntimeError(f"yfinance 拉取历史日线失败：{exc}") from exc
 
-        if cancel_event is not None and cancel_event.is_set():
-            raise ScreeningCancelled("任务已取消")
+            if cancel_event is not None and cancel_event.is_set():
+                raise ScreeningCancelled("任务已取消")
 
-        if hist is not None and not hist.empty:
+            if hist is None or hist.empty:
+                continue
+
             is_multi = isinstance(hist.columns, pd.MultiIndex)
             fresh_cache: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
-            for sym in missing:
+            for sym in chunk:
                 try:
                     if is_multi:
                         if sym not in hist["Close"].columns:
@@ -538,7 +575,7 @@ def fetch_yfinance_ohlcv_batch(
                             }
                         )
                     else:
-                        if len(missing) > 1:
+                        if len(chunk) > 1:
                             continue
                         sub = pd.DataFrame(
                             {
@@ -816,7 +853,7 @@ def filter_stage2_candidates(
     pre_filtered.sort(key=lambda x: x["rs_score"], reverse=True)
 
     if use_yfinance and pre_filtered:
-        pool_limit = max((top_n or DEFAULT_STAGE2_TOP_N) * 8, 250)
+        pool_limit = max(top_n * 5, 140) if top_n else 250
         verified, drop_slope, drop_chop, drop_missing, drop_quality = verify_sma200_and_vcp_with_yfinance(
             pre_filtered[:pool_limit],
             align_days=align_days,
@@ -890,15 +927,30 @@ def filter_chart_strategy_candidates(
 
         # 轻量前置初筛，提升 yfinance 批处理有效命中率
         if strategy == "vcp":
+            sma50_f = _to_float(row.get("SMA50"))
+            sma150_f = _to_float(row.get("SMA150"))
+            sma200_f = _to_float(row.get("SMA200"))
             if hi52_f and lo52_f and (close_f < lo52_f * 1.22 or close_f < hi52_f * 0.76):
                 stats["drop_pre_filter"] += 1
                 continue
+            if (
+                sma50_f is not None
+                and sma150_f is not None
+                and sma200_f is not None
+                and not (close_f >= sma50_f * 0.985 and sma50_f > sma150_f > sma200_f)
+            ):
+                stats["drop_pre_filter"] += 1
+                continue
         elif strategy == "pocket_pivot":
-            if change_f < 0.8 or change_f > 16.0:
+            if change_f < 1.0 or change_f > 15.0:
                 stats["drop_pre_filter"] += 1
                 continue
         elif strategy == "n_pullback":
-            if change_f < -5.5 or change_f > 9.0:
+            if change_f < -3.0 or change_f > 9.0:
+                stats["drop_pre_filter"] += 1
+                continue
+        elif strategy == "ep_htf":
+            if change_f < -3.5:
                 stats["drop_pre_filter"] += 1
                 continue
         elif strategy == "weekly_breakout":
@@ -921,7 +973,7 @@ def filter_chart_strategy_candidates(
     if not pre_filtered:
         return pd.DataFrame(), stats
 
-    pool_limit = max((top_n or DEFAULT_STAGE2_TOP_N) * 8, 220)
+    pool_limit = max(top_n * 5, 120) if top_n else 220
     pool = pre_filtered[:pool_limit]
     yf_map = {c["symbol"].replace(".", "-"): c for c in pool}
     period = "2y" if strategy == "weekly_breakout" else "18mo"
